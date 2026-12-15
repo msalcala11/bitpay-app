@@ -6,6 +6,7 @@ import {
 } from '../../store/watchlist/coin-registry';
 import {Analytics} from '../../store/analytics/analytics.effects';
 import {
+  priceAlertOpenProperties,
   resolveExchangeRateLink,
   type ExchangeRateLink,
 } from './exchangeRateLink';
@@ -34,10 +35,11 @@ export const useExchangeRateLink = (
     if (resolved.status !== 'resolved') {
       return;
     }
-    if (link.notification_type === 'price_alert') {
+    if (resolved.link.notification_type === 'price_alert') {
       dispatch(
         Analytics.track('Price Alert Opened', {
           coin: resolved.coin.symbol.toLowerCase(),
+          ...priceAlertOpenProperties(resolved.link),
         }),
       );
     }

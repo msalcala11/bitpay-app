@@ -111,7 +111,9 @@ jest.mock('../../constants/currencies', () => ({
 jest.mock('@react-navigation/native', () => ({
   getStateFromPath: jest.fn(),
 }));
-jest.mock('../../navigation/tabs/TabsStack', () => ({TabsScreens: {}}));
+jest.mock('../../navigation/tabs/TabsStack', () => ({
+  TabsScreens: {HOME: 'Home'},
+}));
 jest.mock('../../navigation/wallet/WalletGroup', () => ({
   WalletScreens: {
     ACCOUNT_DETAILS: 'AccountDetails',
@@ -140,7 +142,7 @@ jest.mock('../../components/styled/Containers', () => ({isNotMobile: false}));
 
 jest.mock('../../Root', () => ({
   navigationRef: {isReady: jest.fn(() => true), navigate: jest.fn()},
-  RootStacks: {},
+  RootStacks: {TABS: 'Tabs'},
 }));
 jest.mock('../../navigation/NavigationService', () => ({
   navigationRef: {isReady: jest.fn(() => true), navigate: jest.fn()},
@@ -356,7 +358,7 @@ import {
 } from './app.effects';
 import {logManager} from '../../managers/LogManager';
 import {sleep} from '../../utils/helper-methods';
-import {Linking} from 'react-native';
+import {DeviceEventEmitter, Linking} from 'react-native';
 import {requestNotifications, RESULTS} from 'react-native-permissions';
 import InAppBrowser from 'react-native-inappbrowser-reborn';
 import {navigationRef} from '../../Root';
@@ -802,6 +804,37 @@ describe('incomingLink', () => {
       wallet: baseWallet,
       keyId: 'key-1',
     });
+  });
+
+  it('timestamps an alert locally before waiting for navigation', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1700000090000);
+    try {
+      const state = makeDeeplinkState();
+      state.APP.appIsReadyForDeeplinking = false;
+      await runIncomingLink(
+        'bitpay://exchange-rate?currencyAbbreviation=btc&notification_type=price_alert&thresholdPct=0.1&direction=down&sentAt=1700000000000&openedAt=1',
+        () => state,
+      );
+      expect(navigationRef.navigate).not.toHaveBeenCalled();
+      now.mockReturnValue(1700000150000);
+      const [, ready] = (
+        DeviceEventEmitter.addListener as jest.Mock
+      ).mock.calls.find(([event]) => event === 'APP_READY_FOR_DEEPLINKS')!;
+      ready();
+      expect(navigationRef.navigate).toHaveBeenCalledWith('Tabs', {
+        screen: 'Home',
+        params: {
+          exchangeRateLink: expect.objectContaining({
+            thresholdPct: '0.1',
+            direction: 'down',
+            sentAt: '1700000000000',
+            openedAt: 1700000090000,
+          }),
+        },
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('opens the wallet on the transaction the notification refers to', async () => {

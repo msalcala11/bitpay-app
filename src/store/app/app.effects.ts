@@ -1474,11 +1474,17 @@ export const incomingLink =
         };
       }
     } else if (pathSegments[0] === 'exchange-rate') {
+      // Capture the open before navigation or the token catalog can delay it.
+      const openedAt = Date.now();
       handler = () => {
         navigationRef.navigate(RootStacks.TABS, {
           screen: TabsScreens.HOME,
           params: {
-            exchangeRateLink: {...params, nonce: ++exchangeRateLinkNonce},
+            exchangeRateLink: {
+              ...params,
+              openedAt,
+              nonce: ++exchangeRateLinkNonce,
+            },
           },
         });
       };

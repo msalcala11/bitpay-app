@@ -9,6 +9,10 @@ export type ExchangeRateLink = {
   chain?: string;
   tokenAddress?: string;
   notification_type?: string;
+  thresholdPct?: string;
+  direction?: string;
+  sentAt?: string;
+  openedAt?: number;
   code?: string;
   nonce?: number;
 };
@@ -26,16 +30,41 @@ export const parseExchangeRateLink = (
   chain: decode(params.chain)?.toLowerCase(),
   tokenAddress: decode(params.tokenAddress),
   notification_type: decode(params.notification_type),
+  thresholdPct: decode(params.thresholdPct),
+  direction: decode(params.direction),
+  sentAt: decode(params.sentAt),
+  openedAt: params.openedAt,
   code: decode(params.code),
   nonce: params.nonce,
 });
+export const priceAlertOpenProperties = (link: ExchangeRateLink) => {
+  const {direction, openedAt = Date.now()} = link;
+  const threshold = Number(link.thresholdPct);
+  const sentAt = Number(link.sentAt);
+  return {
+    ...(Number.isFinite(threshold) &&
+      threshold > 0 && {threshold_pct: threshold}),
+    ...((direction === 'up' || direction === 'down') && {direction}),
+    // BWS sends a Unix timestamp in milliseconds.
+    ...(/^\d{13}$/.test(link.sentAt || '') &&
+      sentAt <= openedAt && {
+        minutes_since_sent: (openedAt - sentAt) / 60000,
+      }),
+  };
+};
+
 export const resolveExchangeRateLink = (
   params: ExchangeRateLink,
   catalog: CoinCatalog,
   tokensReady: boolean,
 ):
   | {status: 'waiting' | 'unknown'}
-  | {status: 'resolved'; coin: WatchlistCoin; asset: WatchlistAsset} => {
+  | {
+      status: 'resolved';
+      link: ExchangeRateLink;
+      coin: WatchlistCoin;
+      asset: WatchlistAsset;
+    } => {
   const link = parseExchangeRateLink(params);
   if (!link.currencyAbbreviation) {
     return {status: 'unknown'};
@@ -57,6 +86,7 @@ export const resolveExchangeRateLink = (
     : {coin: coinSymbol(resolved.asset.currencyAbbreviation)};
   return {
     status: 'resolved',
+    link,
     coin: catalog.fromSelector(selector)!,
     asset: resolved.asset,
   };
