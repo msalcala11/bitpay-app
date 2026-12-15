@@ -6,6 +6,7 @@ import type {
   PriceAlert,
   PriceAlertRegistration,
   PriceAlertSelector,
+  PriceAlertThreshold,
 } from '../../api/price-alerts/price-alerts.types';
 import type {WatchlistState} from './watchlist.models';
 
@@ -33,7 +34,7 @@ const deferred = <T>() => {
 };
 const alert = (
   selector: PriceAlertSelector = {coin: 'btc'},
-  thresholdPct: 5 | 10 | 15 | 20 = 10,
+  thresholdPct: PriceAlertThreshold = 10,
   code = 'USD',
 ): PriceAlert => ({
   ...selector,
@@ -238,6 +239,17 @@ describe('watchlist rules and price-alert queue', () => {
     await saving;
     expect(h.api.register).not.toHaveBeenCalled();
     expect(h.api.save).not.toHaveBeenCalled();
+  });
+
+  it('preserves a 0.1% threshold through a save and a fresh list sync', async () => {
+    const h = harness();
+    await h.queue.save(btc, 0.1);
+    expect(h.api.save).toHaveBeenCalledWith(btc.selector, 0.1, 'USD');
+    expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(0.1);
+    h.advance();
+    await h.queue.sync();
+    expect(h.api.list).toHaveBeenCalled();
+    expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(0.1);
   });
 
   it('leaves the mirror unchanged after failed saves and turn-offs', async () => {

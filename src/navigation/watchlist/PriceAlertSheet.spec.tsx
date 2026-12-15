@@ -1,7 +1,8 @@
 import React from 'react';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import PriceAlertSheet from './PriceAlertSheet';
-import {closePriceAlert} from './watchlistUi.effects';
+import {closePriceAlert, saveAlertFromUi} from './watchlistUi.effects';
+import haptic from '../../components/haptic-feedback/haptic';
 
 let mockState: any;
 let mockSave: Promise<boolean>;
@@ -13,8 +14,12 @@ jest.mock('../../utils/hooks', () => ({
   useAppSelector: (selector: any) => selector(mockState),
 }));
 jest.mock('../../contexts', () => ({useTheme: () => ({dark: false})}));
+jest.mock('../../components/haptic-feedback/haptic', () => jest.fn());
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({t: (text: string) => text}),
+  useTranslation: () => ({
+    t: (text: string, vars?: {threshold: number}) =>
+      vars ? text.replace('{{threshold}}', String(vars.threshold)) : text,
+  }),
 }));
 jest.mock('../../store/watchlist/watchlist.selectors', () => ({
   selectAlertContext: (state: any) => state.context,
@@ -50,7 +55,7 @@ jest.mock('../../store/app/app.actions', () => ({
   showBottomNotificationModal: (payload: any) => ({type: 'NOTICE', payload}),
 }));
 jest.mock('./watchlistUi.effects', () => ({
-  saveAlertFromUi: () => ({type: 'SAVE'}),
+  saveAlertFromUi: jest.fn(() => ({type: 'SAVE'})),
   closePriceAlert: jest.fn(() => ({type: 'CLOSE'})),
   finishPriceAlert: () => ({type: 'FINISH'}),
   showPriceAlertError: () => ({type: 'ERROR'}),
@@ -62,6 +67,7 @@ jest.mock('./watchlistUi.effects', () => ({
 beforeEach(() => {
   jest.useFakeTimers();
   jest.clearAllMocks();
+  mockSave = Promise.resolve(true);
   mockState = {
     WATCHLIST: {
       alertSheet: {
@@ -81,6 +87,90 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+it('keeps 10% as the default and an ordinary tap saves 5%', async () => {
+  const view = render(<PriceAlertSheet />);
+  expect(view.getByLabelText('10%').props.accessibilityState.checked).toBe(
+    true,
+  );
+  expect(view.queryByText('0.1%')).toBeNull();
+  fireEvent.press(view.getByText('5%'));
+  expect(haptic).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.press(view.getByText('Save Price Alert'));
+  });
+  expect(saveAlertFromUi).toHaveBeenCalledWith(
+    mockState.WATCHLIST.alertSheet.coin,
+    5,
+    'Watchlist',
+  );
+});
+
+it('selects 0.1% after a three-second hold, keeps it on release and waits for Save', async () => {
+  const view = render(<PriceAlertSheet />);
+  const chip = view.getByLabelText('5%');
+  const touch = {
+    persist: jest.fn(),
+    currentTarget: 1,
+    dispatchConfig: {registrationName: 'onResponderGrant'},
+    nativeEvent: {pageX: 10, pageY: 10, touches: [], changedTouches: []},
+  };
+  fireEvent(chip, 'responderGrant', touch);
+  act(() => jest.advanceTimersByTime(2999));
+  expect(view.queryByText('0.1%')).toBeNull();
+  act(() => jest.advanceTimersByTime(1));
+  fireEvent(chip, 'responderRelease', touch);
+  expect(view.queryByText('5%')).toBeNull();
+  expect(view.getByLabelText('0.1%').props.accessibilityState.checked).toBe(
+    true,
+  );
+  expect(haptic).toHaveBeenCalledTimes(1);
+  expect(saveAlertFromUi).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.press(view.getByText('Save Price Alert'));
+  });
+  expect(saveAlertFromUi).toHaveBeenCalledWith(
+    mockState.WATCHLIST.alertSheet.coin,
+    0.1,
+    'Watchlist',
+  );
+});
+
+it('restores a saved test threshold for editing and lets the tester switch back to 5%', () => {
+  mockState.WATCHLIST.alertSheet.isEdit = true;
+  mockState.context.alerts['coin:btc'] = {alert: {thresholdPct: 0.1}};
+  const view = render(<PriceAlertSheet />);
+  expect(view.getByLabelText('0.1%').props.accessibilityState.checked).toBe(
+    true,
+  );
+  fireEvent(view.getByText('0.1%'), 'longPress');
+  expect(view.getByLabelText('5%').props.accessibilityState.checked).toBe(true);
+});
+
+it('limits the hidden threshold to the first chip and the current sheet', () => {
+  const view = render(<PriceAlertSheet />);
+  for (const label of ['10%', '15%', '20%']) {
+    fireEvent(view.getByText(label), 'longPress');
+    expect(view.queryByText('0.1%')).toBeNull();
+  }
+  fireEvent(view.getByText('5%'), 'longPress');
+  expect(view.getByText('0.1%')).toBeTruthy();
+  fireEvent.press(view.getByText('15%'));
+  expect(view.getByLabelText('15%').props.accessibilityState.checked).toBe(
+    true,
+  );
+  fireEvent(view.getByText('5%'), 'longPress');
+  mockState.WATCHLIST.alertSheet = {
+    ...mockState.WATCHLIST.alertSheet,
+    nonce: 43,
+    coin: {id: 'coin:eth', name: 'Ethereum'},
+  };
+  view.rerender(<PriceAlertSheet />);
+  expect(view.queryByText('0.1%')).toBeNull();
+  expect(view.getByLabelText('10%').props.accessibilityState.checked).toBe(
+    true,
+  );
+});
+
 it('keeps Set mode through a confirmed first save and dismisses only after success', async () => {
   let resolve!: (saved: boolean) => void;
   mockSave = new Promise(done => {
@@ -89,6 +179,9 @@ it('keeps Set mode through a confirmed first save and dismisses only after succe
   const view = render(<PriceAlertSheet />);
   fireEvent.press(view.getByText('Save Price Alert'));
   expect(view.getByTestId('loading')).toBeTruthy();
+  fireEvent(view.getByText('5%'), 'longPress');
+  expect(haptic).not.toHaveBeenCalled();
+  expect(view.queryByText('0.1%')).toBeNull();
   expect(closePriceAlert).not.toHaveBeenCalled();
   mockState.context.alerts['coin:btc'] = {alert: {thresholdPct: 10}};
   await act(async () => {

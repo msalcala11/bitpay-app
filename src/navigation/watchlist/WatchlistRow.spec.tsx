@@ -1,6 +1,6 @@
 import React from 'react';
 import {fireEvent, render} from '@testing-library/react-native';
-import {WatchlistRow} from './WatchlistRow';
+import {AlertBadge, WatchlistRow} from './WatchlistRow';
 import {buildCoinCatalog} from '../../store/watchlist/coins';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 const mockNavigate = jest.fn();
@@ -51,6 +51,12 @@ jest.mock('../tabs/home/components/exchange-rates/ExchangeRateItem', () => ({
       onPress,
     }),
 }));
+it('shows the decimal threshold on the alert badge', () => {
+  expect(
+    render(<AlertBadge threshold={0.1} />).getByText('±0.1%'),
+  ).toBeTruthy();
+});
+
 it('navigates the EURC row using euroc and its chosen contract, not the displayed ticker', () => {
   const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
     tokenOptionsByAddress: {},

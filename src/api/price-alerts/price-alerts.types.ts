@@ -1,4 +1,4 @@
-export type PriceAlertThreshold = 5 | 10 | 15 | 20;
+export type PriceAlertThreshold = 0.1 | 5 | 10 | 15 | 20;
 export type PriceAlertSelector =
   | {coin: string}
   | {chain: string; tokenAddress: string};

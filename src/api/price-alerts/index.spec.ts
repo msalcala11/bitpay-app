@@ -96,6 +96,19 @@ describe('price alerts transport', () => {
     );
   });
 
+  it('signs and sends the decimal test threshold as a numeric percentage', async () => {
+    await api.save({coin: 'btc'}, 0.1, 'USD');
+    const config = request.mock.calls[0][0];
+    expect(JSON.parse(config.data)).toEqual({thresholdPct: 0.1, code: 'USD'});
+    expect(
+      BitAuth.verifySignature(
+        `put|/v1/pricealerts/?coin=btc|${config.data}`,
+        pub,
+        config.headers['x-signature'],
+      ),
+    ).toBe(true);
+  });
+
   it('signs the exact wire path and body of all four calls', async () => {
     await api.list();
     await api.register({

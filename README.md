@@ -46,8 +46,14 @@ saving an alert. Each app identity keeps its own rules and notification settings
 
 If the SDK is unavailable, the app clears the delivery target and can still save alerts.
 The next successful lookup restores delivery. Development builds normally skip Braze initialization
-(`APP_ANALYTICS_ENABLED`). For push testing use a Braze-enabled staging build on two devices
-sharing a test profile, and verify that an alert set on just one phone only reaches that phone.
+(`APP_ANALYTICS_ENABLED`). Use a Braze-enabled internal build for push testing.
+
+While BWS accepts the temporary 0.1% threshold, hold the 5% chip for three seconds on the
+Set or Edit Price Alert sheet. The chip changes to 0.1% with haptic feedback. Tap Save Price Alert
+to confirm. Hold the chip again to restore 5%. A new alert still defaults to 10%.
+Test with an asset already moving by at least 0.1% over 24 hours. Only the registered device
+should receive the push. The normal 24-hour cooldown applies. Remove the gesture and the
+temporary BWS threshold before public rollout.
 
 ### Redux Dev Tools
 This project uses `react-redux` https://react-redux.js.org/ for state management. To take advantage of the tooling available, go to https://github.com/jhen0409/react-native-debugger and install the debugger.

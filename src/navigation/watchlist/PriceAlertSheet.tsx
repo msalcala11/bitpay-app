@@ -8,6 +8,7 @@ import {SheetContainer} from '../../components/styled/Containers';
 import SheetModal from '../../components/modal/base/sheet/SheetModal';
 import Button, {ButtonState} from '../../components/button/Button';
 import {TouchableOpacity} from '../../components/base/TouchableOpacity';
+import haptic from '../../components/haptic-feedback/haptic';
 import {
   Action,
   Air,
@@ -48,6 +49,15 @@ export const ThresholdChips = ({
 }) => {
   const {t} = useTranslation();
   const theme = useTheme();
+  // Temporary for internal push testing. Keep the selection local to this sheet.
+  const firstThreshold = value === 0.1 ? 0.1 : 5;
+  const toggleTestThreshold = () => {
+    if (disabled) {
+      return;
+    }
+    haptic('impactLight');
+    onChange(firstThreshold === 5 ? 0.1 : 5);
+  };
   return (
     <View
       accessibilityLabel={t('Alert threshold')}
@@ -57,14 +67,18 @@ export const ThresholdChips = ({
         justifyContent: 'center',
         gap: 10,
       }}>
-      {([5, 10, 15, 20] as const).map(threshold => (
+      {([firstThreshold, 10, 15, 20] as const).map(threshold => (
         <TouchableOpacity
-          key={threshold}
+          key={threshold === 0.1 ? 5 : threshold}
           disabled={disabled}
           accessibilityRole="radio"
           accessibilityState={{checked: value === threshold, disabled}}
           accessibilityLabel={t('{{threshold}}%', {threshold})}
           onPress={() => onChange(threshold)}
+          onLongPress={
+            threshold === firstThreshold ? toggleTestThreshold : undefined
+          }
+          delayLongPress={3000}
           style={{
             minWidth: 44,
             minHeight: 44,
