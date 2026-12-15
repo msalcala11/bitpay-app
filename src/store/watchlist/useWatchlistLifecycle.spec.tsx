@@ -2,6 +2,7 @@ import React from 'react';
 import {act, render} from '@testing-library/react-native';
 import {AppState} from 'react-native';
 import {checkNotifications, RESULTS} from 'react-native-permissions';
+import {BrazeWrapper} from '../../lib/Braze';
 import {useWatchlistLifecycle} from './useWatchlistLifecycle';
 import {initialWatchlistState} from './watchlist.reducer';
 import {emptyAlertContext} from './watchlist.models';
@@ -23,6 +24,7 @@ let mockState: any;
 const mockAcknowledged = {
   registered: true,
   externalUserId: 'A',
+  brazeDeviceId: 'da85e543-cfc3-4abe-a118-06c389bcca37',
   pushEnabled: true,
   priceAlertsEnabled: true,
 };
@@ -33,6 +35,9 @@ const mockApi = {
   remove: jest.fn(),
 };
 jest.mock('react-redux', () => ({useStore: () => mockStore}));
+jest.mock('../../lib/Braze', () => ({
+  BrazeWrapper: {getDeviceId: jest.fn()},
+}));
 jest.mock('./coin-registry', () => ({
   getCoinCatalog: () => mockCatalog,
   subscribeCoinCatalog: () => () => {},
@@ -59,6 +64,9 @@ let publish: () => void;
 let foreground: (state: string) => void;
 beforeEach(() => {
   jest.clearAllMocks();
+  jest
+    .mocked(BrazeWrapper.getDeviceId)
+    .mockResolvedValue(mockAcknowledged.brazeDeviceId);
   mockApi.list.mockResolvedValue({registration: mockAcknowledged, alerts: []});
   mockApi.register.mockImplementation(async changes => ({
     ...mockAcknowledged,
@@ -195,6 +203,32 @@ describe('repair 2.5: permission initialization', () => {
       await tick();
     });
     expect(mockState.WATCHLIST.permissionAllowed).toBe(true);
+  });
+});
+
+it('upgrades a registration on launch and rechecks the device on foreground during the list cooldown', async () => {
+  (checkNotifications as jest.Mock).mockResolvedValue({
+    status: RESULTS.GRANTED,
+  });
+  mockApi.list.mockResolvedValueOnce({
+    registration: {...mockAcknowledged, brazeDeviceId: undefined},
+    alerts: [],
+  });
+  render(<LifecycleProbe />);
+  await act(tick);
+  expect(mockApi.register).toHaveBeenCalledWith({
+    brazeDeviceId: mockAcknowledged.brazeDeviceId,
+  });
+  const replacement = '3473d5ee-b69f-45c8-905c-b33397b3958e';
+  jest.mocked(BrazeWrapper.getDeviceId).mockResolvedValue(replacement);
+  await act(async () => {
+    foreground('active');
+    await tick();
+  });
+  expect(mockApi.list).toHaveBeenCalledTimes(1);
+  expect(mockApi.register).toHaveBeenCalledTimes(2);
+  expect(mockApi.register).toHaveBeenLastCalledWith({
+    brazeDeviceId: replacement,
   });
 });
 

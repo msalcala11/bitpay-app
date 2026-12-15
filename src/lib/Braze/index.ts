@@ -176,6 +176,34 @@ export class BrazeClientWrapper {
     return this.initError;
   }
 
+  async getDeviceId(): Promise<string | null> {
+    if (!(await this.ensureReady())) {
+      return null;
+    }
+    return new Promise(resolve => {
+      // A missing native callback must not block the price alert queue.
+      const timeout = setTimeout(() => resolve(null), 2000);
+      try {
+        Braze.getDeviceId((error, id) => {
+          clearTimeout(timeout);
+          if (
+            error ||
+            typeof id !== 'string' ||
+            !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ||
+            id === '00000000-0000-0000-0000-000000000000'
+          ) {
+            resolve(null);
+            return;
+          }
+          resolve(id.toLowerCase());
+        });
+      } catch {
+        clearTimeout(timeout);
+        resolve(null);
+      }
+    });
+  }
+
   async identify(
     userId: string | undefined,
     attributes?: BrazeUserAttributes,

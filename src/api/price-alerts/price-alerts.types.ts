@@ -5,6 +5,8 @@ export type PriceAlertSelector =
 
 export interface PriceAlertPreferences {
   externalUserId: string;
+  // Older registrations may omit this. Explicit null clears a stale target.
+  brazeDeviceId?: string | null;
   priceAlertsEnabled: boolean;
   pushEnabled: boolean;
 }

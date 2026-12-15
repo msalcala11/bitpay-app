@@ -218,6 +218,7 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
   const registration = {
     registered: true as const,
     externalUserId: 'same-braze',
+    brazeDeviceId: 'da85e543-cfc3-4abe-a118-06c389bcca37',
     pushEnabled: true,
     priceAlertsEnabled: true,
   };
@@ -239,6 +240,7 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
     },
   });
   const queue = new PriceAlertQueue({
+    getBrazeDeviceId: async () => registration.brazeDeviceId,
     read: () => store.getState().WATCHLIST,
     write: state => {
       store.dispatch(updateWatchlist(state));

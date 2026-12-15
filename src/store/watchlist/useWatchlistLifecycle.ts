@@ -22,6 +22,7 @@ export const useWatchlistLifecycle = () => {
     let disposed = false;
     let fingerprint = '';
     const refresh = async () => {
+      const previous = store.getState().WATCHLIST.permissionAllowed;
       try {
         const {status} = await checkNotifications();
         if (disposed) {
@@ -41,6 +42,11 @@ export const useWatchlistLifecycle = () => {
         }
       }
       if (!disposed) {
+        // An unchanged permission won't fire the subscription. Recheck the
+        // native device ID even when the full list sync is throttled.
+        if (previous === store.getState().WATCHLIST.permissionAllowed) {
+          dispatch(refreshAlertPreferences());
+        }
         void dispatch(syncPriceAlerts());
       }
     };

@@ -15,6 +15,8 @@ const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
 });
 const btc = catalog.byId.get('coin:btc')!;
 const usdc = catalog.byId.get('coin:usdc')!;
+const device = 'da85e543-cfc3-4abe-a118-06c389bcca37';
+const otherDevice = '3473d5ee-b69f-45c8-905c-b33397b3958e';
 const tick = async () => {
   for (let n = 0; n < 20; n++) {
     await Promise.resolve();
@@ -82,7 +84,9 @@ const harness = () => {
       return {disabled: true as const};
     }),
   };
+  const getBrazeDeviceId = jest.fn(async (): Promise<string | null> => device);
   const queue = new PriceAlertQueue({
+    getBrazeDeviceId,
     read: () => state,
     write: value => {
       state = value;
@@ -94,6 +98,7 @@ const harness = () => {
   });
   return {
     queue,
+    getBrazeDeviceId,
     api,
     held,
     calls,
@@ -122,8 +127,9 @@ const harness = () => {
       registration = {
         registered: true,
         externalUserId: env.externalUserId!,
+        brazeDeviceId: device,
         priceAlertsEnabled: state.priceAlertsEnabled,
-        pushEnabled: env.pushEnabled,
+        pushEnabled: env.pushEnabled ?? false,
       };
     },
   };
@@ -162,6 +168,7 @@ describe('watchlist rules and price-alert queue', () => {
     h.env = {...h.env, externalUserId: 'new'};
     await h.queue.preferencesChanged();
     expect(h.api.list).toHaveBeenCalledTimes(1);
+    expect(h.getBrazeDeviceId).not.toHaveBeenCalled();
     expect(h.api.register).not.toHaveBeenCalled();
   });
 
@@ -179,6 +186,7 @@ describe('watchlist rules and price-alert queue', () => {
     await h.queue.save(usdc, 5);
     expect(h.api.register).toHaveBeenCalledWith({
       externalUserId: 'braze-A',
+      brazeDeviceId: device,
       pushEnabled: true,
       priceAlertsEnabled: false,
     });
@@ -188,6 +196,48 @@ describe('watchlist rules and price-alert queue', () => {
     expect(h.api.register).toHaveBeenLastCalledWith({
       externalUserId: 'braze-B',
     });
+  });
+
+  it('saves without a target, refreshes changed devices and clears stale IDs without changing preferences', async () => {
+    const h = harness();
+    h.env = {...h.env, pushEnabled: true};
+    h.getBrazeDeviceId.mockResolvedValueOnce(null);
+    await h.queue.save(btc, 10);
+    expect(h.calls).toEqual(['register', 'save:native:btc']);
+    expect(h.api.register).toHaveBeenCalledWith({
+      externalUserId: 'braze-A',
+      brazeDeviceId: null,
+      priceAlertsEnabled: true,
+      pushEnabled: true,
+    });
+    await h.queue.preferencesChanged();
+    expect(h.api.register).toHaveBeenLastCalledWith({brazeDeviceId: device});
+    await h.queue.preferencesChanged();
+    expect(h.api.register).toHaveBeenCalledTimes(2);
+    h.getBrazeDeviceId.mockResolvedValueOnce(otherDevice);
+    await h.queue.preferencesChanged();
+    expect(h.api.register).toHaveBeenLastCalledWith({
+      brazeDeviceId: otherDevice,
+    });
+    h.getBrazeDeviceId.mockResolvedValueOnce(null);
+    await h.queue.preferencesChanged();
+    expect(h.api.register).toHaveBeenLastCalledWith({brazeDeviceId: null});
+    expect(h.api.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a late native device result after the signing identity changes', async () => {
+    const h = harness();
+    const pending = deferred<string>();
+    h.getBrazeDeviceId.mockReturnValueOnce(pending.promise);
+    const saving = h.queue.save(btc, 5);
+    await tick();
+    expect(h.getBrazeDeviceId).toHaveBeenCalledTimes(1);
+    h.env = {...h.env, context: 'B'};
+    await h.queue.preferencesChanged();
+    pending.resolve(device);
+    await saving;
+    expect(h.api.register).not.toHaveBeenCalled();
+    expect(h.api.save).not.toHaveBeenCalled();
   });
 
   it('leaves the mirror unchanged after failed saves and turn-offs', async () => {

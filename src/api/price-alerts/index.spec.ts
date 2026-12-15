@@ -40,6 +40,18 @@ const vectors = [
     signature:
       '304402202f1b3d7d28ef794bba7889e3d68b0b81bb25446b4b878343148741ddb5fd5c7b022038f2e99d9be894109cc96da8ae021372d53fe59797c3284be11b7c88eba965db',
   },
+  {
+    method: 'PUT' as const,
+    path: '/v1/pricealerts/registration/',
+    body: {
+      externalUserId: 'test',
+      brazeDeviceId: 'da85e543-cfc3-4abe-a118-06c389bcca37',
+      priceAlertsEnabled: true,
+      pushEnabled: true,
+    },
+    signature:
+      '304402202ad317824800e4fc3245a8d8ebedf0e0f43a6c062f781ec4bc32b63b78ac3fd9022036a60d98b3802921f3c0ca96d2dd5db55559f617cc88e7250b0e939b55af9959',
+  },
 ];
 
 describe('price alert signing vectors', () => {
@@ -88,11 +100,15 @@ describe('price alerts transport', () => {
     await api.list();
     await api.register({
       externalUserId: 'test',
+      brazeDeviceId: 'da85e543-cfc3-4abe-a118-06c389bcca37',
       priceAlertsEnabled: true,
       pushEnabled: false,
     });
     await api.save({chain: 'eth', tokenAddress}, 10, 'USD');
     await api.remove({coin: 'btc'});
+    expect(JSON.parse(request.mock.calls[1][0].data).brazeDeviceId).toBe(
+      'da85e543-cfc3-4abe-a118-06c389bcca37',
+    );
     expect(request.mock.calls.map(([config]) => config.url)).toEqual([
       'http://localhost:3232/bws/api/v1/pricealerts/',
       'http://localhost:3232/bws/api/v1/pricealerts/registration/',

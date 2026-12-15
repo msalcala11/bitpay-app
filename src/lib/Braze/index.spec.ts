@@ -1,8 +1,10 @@
 import Braze from '@braze/react-native-sdk';
 import {BrazeClientWrapper} from '.';
 
+jest.mock('@env', () => ({}));
 jest.mock('@braze/react-native-sdk', () => ({
   initialize: jest.fn(),
+  getDeviceId: jest.fn(),
   logCustomEvent: jest.fn(),
   changeUser: jest.fn(),
   requestImmediateDataFlush: jest.fn(),
@@ -50,5 +52,59 @@ describe('BrazeClientWrapper without SDK configuration', () => {
 
     expect(Braze.changeUser).not.toHaveBeenCalled();
     expect(Braze.logCustomEvent).not.toHaveBeenCalled();
+    await expect(wrapper.getDeviceId()).resolves.toBeNull();
+    expect(Braze.getDeviceId).not.toHaveBeenCalled();
+  });
+});
+
+describe('Braze device ID', () => {
+  const env = jest.requireMock('@env');
+  const native = jest.mocked(Braze.getDeviceId);
+  const id = 'da85e543-cfc3-4abe-a118-06c389bcca37';
+  let wrapper: BrazeClientWrapper;
+
+  beforeEach(async () => {
+    Object.assign(env, {
+      BRAZE_API_ENDPOINT: 'test.invalid',
+      BRAZE_API_KEY_ANDROID: 'test',
+      BRAZE_API_KEY_IOS: 'test',
+    });
+    native.mockReset();
+    wrapper = new BrazeClientWrapper();
+    await wrapper.init();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    Object.keys(env).forEach(key => delete env[key]);
+  });
+
+  it('returns a canonical UUID and rechecks the SDK on every lookup', async () => {
+    native.mockImplementationOnce(cb => cb(undefined, id.toUpperCase()));
+    native.mockImplementationOnce(cb => cb({message: 'unavailable'}, id));
+    await expect(wrapper.getDeviceId()).resolves.toBe(id);
+    await expect(wrapper.getDeviceId()).resolves.toBeNull();
+  });
+
+  it.each([
+    undefined,
+    '',
+    'undefined',
+    'not a UUID',
+    '00000000-0000-0000-0000-000000000000',
+  ])('treats an unusable SDK result (%s) as no target', async value => {
+    native.mockImplementationOnce(cb => cb(undefined, value));
+    await expect(wrapper.getDeviceId()).resolves.toBeNull();
+  });
+
+  it('resolves without a target if the bridge throws or never calls back', async () => {
+    native.mockImplementationOnce(() => {
+      throw new Error('No bridge');
+    });
+    await expect(wrapper.getDeviceId()).resolves.toBeNull();
+    jest.useFakeTimers();
+    const pending = wrapper.getDeviceId();
+    await Promise.resolve();
+    jest.advanceTimersByTime(2000);
+    await expect(pending).resolves.toBeNull();
   });
 });

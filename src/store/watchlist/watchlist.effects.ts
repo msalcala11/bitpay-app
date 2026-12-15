@@ -2,6 +2,7 @@ import type {Effect, RootState} from '..';
 import type {AppDispatch} from '../../utils/hooks';
 import {PriceAlertsApi, identityHex} from '../../api/price-alerts';
 import {BASE_PRICE_ALERTS_URL} from '../../constants/config';
+import {BrazeWrapper} from '../../lib/Braze';
 import type {PriceAlertThreshold} from '../../api/price-alerts/price-alerts.types';
 import {getCoinCatalog} from './coin-registry';
 import {PriceAlertQueue} from './price-alerts.queue';
@@ -23,6 +24,7 @@ export const queueFor = (dispatch: AppDispatch, getState: () => RootState) => {
         dispatch(updateWatchlist(state));
       },
       catalog: getCoinCatalog,
+      getBrazeDeviceId: () => BrazeWrapper.getDeviceId(),
       api: () => {
         const {APP} = getState();
         return new PriceAlertsApi(

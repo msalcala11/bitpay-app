@@ -37,6 +37,7 @@ export interface AlertQueueDependencies {
   read: () => WatchlistState;
   write: (state: WatchlistState) => void;
   environment: () => AlertEnvironment;
+  getBrazeDeviceId: () => Promise<string | null>;
   catalog: () => CoinCatalog;
   api: () => Pick<PriceAlertsApi, 'list' | 'register' | 'save' | 'remove'>;
   now?: () => number;
@@ -253,7 +254,7 @@ export class PriceAlertQueue {
     ) {
       return;
     }
-    let context = this.context(ticket);
+    const context = this.context(ticket);
     if (!context.attemptedSave && !context.registration?.registered) {
       return;
     }
@@ -262,7 +263,12 @@ export class PriceAlertQueue {
       if (!this.current(ticket)) {
         return;
       }
-      context = this.context(ticket);
+    }
+    // Only the current SDK can identify this installation. Never reuse the
+    // server's last acknowledged device ID as the target after a restore.
+    const brazeDeviceId = await this.deps.getBrazeDeviceId();
+    if (!this.current(ticket)) {
+      return;
     }
     const env = this.deps.environment();
     if (env.pushEnabled === undefined) {
@@ -273,14 +279,14 @@ export class PriceAlertQueue {
     }
     const values: PriceAlertPreferences = {
       externalUserId: env.externalUserId,
+      brazeDeviceId,
       priceAlertsEnabled:
         this.desiredEnabled.get(ticket.key) ??
         this.deps.read().priceAlertsEnabled,
       pushEnabled: env.pushEnabled,
     };
-    const acknowledged = context.registration?.registered
-      ? context.registration
-      : undefined;
+    const previous = this.context(ticket).registration;
+    const acknowledged = previous?.registered ? previous : undefined;
     const changes: Partial<PriceAlertPreferences> = {};
     for (const key of Object.keys(values) as (keyof PriceAlertPreferences)[]) {
       if (!acknowledged || values[key] !== acknowledged[key]) {

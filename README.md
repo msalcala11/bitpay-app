@@ -37,6 +37,18 @@ For example if your local IP is `123.0.0.7` and your cert is in `res/raw/lbitpay
     </domain-config>
     
 
+### Price alert delivery
+
+Deploy the BWS version that accepts `brazeDeviceId` before testing the updated app.
+The app signs the Braze SDK device ID and profile ID as part of price alert registration.
+It refreshes an existing registration on launch and foreground, and checks the target when
+saving an alert. Each app identity keeps its own rules and notification settings.
+
+If the SDK is unavailable, the app clears the delivery target and can still save alerts.
+The next successful lookup restores delivery. Development builds normally skip Braze initialization
+(`APP_ANALYTICS_ENABLED`). For push testing use a Braze-enabled staging build on two devices
+sharing a test profile, and verify that an alert set on just one phone only reaches that phone.
+
 ### Redux Dev Tools
 This project uses `react-redux` https://react-redux.js.org/ for state management. To take advantage of the tooling available, go to https://github.com/jhen0409/react-native-debugger and install the debugger.
 
