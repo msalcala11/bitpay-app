@@ -13,30 +13,6 @@ export const DEFAULT_WATCHLIST = [
   'ltc',
   'pol',
 ];
-export const WATCHLIST_BROWSE_ORDER = [
-  'btc',
-  'eth',
-  'xrp',
-  'sol',
-  'doge',
-  'wbtc',
-  'weth',
-  'shib',
-  'ltc',
-  'bch',
-  'arb',
-  'pol',
-  'op',
-  'ape',
-  'usdt',
-  'usdc',
-  'dai',
-  'pyusd',
-  'eurc',
-  'usdp',
-  'gusd',
-  'busd',
-];
 const CHAIN_ORDER = ['eth', 'matic', 'arb', 'base', 'op', 'sol', 'arc'];
 const SUFFIX_CHAIN: Record<string, string> = {
   e: 'eth',

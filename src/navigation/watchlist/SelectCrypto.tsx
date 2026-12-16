@@ -1,4 +1,5 @@
 import React, {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useState,
@@ -21,7 +22,12 @@ import {
   subscribeCoinCatalog,
 } from '../../store/watchlist/coin-registry';
 import {openPriceAlert, addCoinFromUi} from './watchlistUi.effects';
-import {searchWatchlistCoins} from './coinSearch';
+import {indexWatchlistCoins, searchWatchlistCoins} from './coinSearch';
+import {
+  cachedAssetMetadata,
+  fetchAssetMetadata,
+  orderByMarketCap,
+} from '../../store/watchlist/asset-metadata';
 import {watchlistImage} from './watchlistRows';
 import {Slate, Slate30, SlateDark} from '../../styles/colors';
 import AngleRight from '../../../assets/img/angle-right.svg';
@@ -46,12 +52,29 @@ export default function SelectCrypto() {
   const catalog = useSyncExternalStore(subscribeCoinCatalog, getCoinCatalog);
   const items = useAppSelector(state => state.WATCHLIST.items);
   const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(50);
+  const [metadata, setMetadata] = useState(cachedAssetMetadata);
   const picked = useRef(false);
-  const results = useMemo(
-    () => searchWatchlistCoins(catalog, items, query, limit),
-    [catalog, items, query, limit],
+  const list = useRef<FlatList>(null);
+  useEffect(() => {
+    let active = true;
+    void fetchAssetMetadata('all').then(assets => {
+      if (active && assets) setMetadata(assets);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const rows = useMemo(
+    () => indexWatchlistCoins(orderByMarketCap(catalog.coins, metadata), items),
+    [catalog, metadata, items],
   );
+  const results = useMemo(
+    () => searchWatchlistCoins(rows, query),
+    [rows, query],
+  );
+  useEffect(() => {
+    list.current?.scrollToOffset({offset: 0, animated: false});
+  }, [query]);
   useLayoutEffect(() => {
     navigation.setOptions({headerShown: false});
   }, [navigation]);
@@ -119,16 +142,14 @@ export default function SelectCrypto() {
             autoCorrect={false}
             autoCapitalize="none"
             searchVal={query}
-            setSearchVal={value => {
-              setQuery(value);
-              setLimit(50);
-            }}
+            setSearchVal={setQuery}
             searchFullList={EMPTY}
             searchResults={EMPTY}
             setSearchResults={ignoreResults}
           />
         </View>
         <FlatList
+          ref={list}
           data={results}
           ListEmptyComponent={
             query.trim() ? (
@@ -142,22 +163,16 @@ export default function SelectCrypto() {
               </View>
             ) : null
           }
-          keyExtractor={coin => coin.displayKey}
+          keyExtractor={({coin}) => coin.displayKey}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{paddingBottom: 150}}
-          onEndReached={() => {
-            if (query && results.length === limit) {
-              setLimit(value => value + 50);
-            }
-          }}
-          onEndReachedThreshold={0.5}
-          renderItem={({item}) => {
-            const watched = !!findWatchlistRow(catalog, items, item.selector);
+          renderItem={({item: {coin: item, watched}}) => {
             return (
               <TouchableOpacity
                 accessible
                 accessibilityRole="button"
                 accessibilityState={{disabled: watched}}
+                disabled={watched}
                 accessibilityLabel={
                   watched
                     ? t('{{name}} {{symbol}}, on watchlist, dimmed', {
@@ -166,11 +181,7 @@ export default function SelectCrypto() {
                       })
                     : `${item.name} ${item.symbol}`
                 }
-                onPress={() => {
-                  if (!watched) {
-                    pick(item);
-                  }
-                }}
+                onPress={() => pick(item)}
                 style={{
                   opacity: watched ? 0.5 : 1,
                   flexDirection: 'row',

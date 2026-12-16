@@ -6,6 +6,7 @@ import type {RootState} from '..';
 import type {AppDispatch} from '../../utils/hooks';
 import {subscribeCoinCatalog} from './coin-registry';
 import {
+  seedDefaultWatchlist,
   syncPriceAlerts,
   refreshAlertPreferences,
   reconcileWatchlistCatalog,
@@ -22,6 +23,7 @@ export const useWatchlistLifecycle = () => {
     let disposed = false;
     let fingerprint = '';
     const refresh = async () => {
+      void dispatch(seedDefaultWatchlist());
       const previous = store.getState().WATCHLIST.permissionAllowed;
       try {
         const {status} = await checkNotifications();

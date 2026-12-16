@@ -70,11 +70,28 @@ export const watchlistPersistTransform = createTransform<
   WatchlistState
 >(state => state, resetLegacyWatchlistState, {whitelist: ['WATCHLIST']});
 
+export const needsDefaultOrder = ({items, defaultOrderSet}: WatchlistState) =>
+  !defaultOrderSet &&
+  items.length === initialWatchlistState.items.length &&
+  items.every(
+    (item, index) =>
+      item.id === initialWatchlistState.items[index].id &&
+      isRecord(item.selector) &&
+      'coin' in item.selector &&
+      item.selector.coin === DEFAULT_WATCHLIST[index],
+  );
+
 export const watchlistReducer = (
   state = initialWatchlistState,
   action: AnyAction,
-): WatchlistState =>
-  action.type === 'WATCHLIST/UPDATE' ? action.payload : state;
+): WatchlistState => {
+  if (action.type !== 'WATCHLIST/UPDATE') return state;
+  const next: WatchlistState = action.payload;
+  // Once customized, even a list manually reordered back to the defaults is user-owned.
+  return next.defaultOrderSet || needsDefaultOrder(next)
+    ? next
+    : {...next, defaultOrderSet: true};
+};
 
 export const updateWatchlist = (payload: WatchlistState) => ({
   type: 'WATCHLIST/UPDATE' as const,

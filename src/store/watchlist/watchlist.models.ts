@@ -43,6 +43,7 @@ export interface AlertContextState {
 
 export interface WatchlistState {
   items: WatchlistCoin[];
+  defaultOrderSet?: boolean;
   contexts: Record<string, AlertContextState>;
   order: number;
   priceAlertsEnabled: boolean;

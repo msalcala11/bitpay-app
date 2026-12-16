@@ -4,7 +4,12 @@ import {AppState} from 'react-native';
 import {checkNotifications, RESULTS} from 'react-native-permissions';
 import {BrazeWrapper} from '../../lib/Braze';
 import {useWatchlistLifecycle} from './useWatchlistLifecycle';
-import {initialWatchlistState} from './watchlist.reducer';
+import {
+  initialWatchlistState,
+  updateWatchlist,
+  watchlistReducer,
+} from './watchlist.reducer';
+import {fetchAssetMetadata} from './asset-metadata';
 import {emptyAlertContext} from './watchlist.models';
 import {savePriceAlert, priceAlertsContextKey} from './watchlist.effects';
 import {buildCoinCatalog, selectorKey} from './coins';
@@ -35,6 +40,10 @@ const mockApi = {
   remove: jest.fn(),
 };
 jest.mock('react-redux', () => ({useStore: () => mockStore}));
+jest.mock('./asset-metadata', () => ({
+  ...jest.requireActual('./asset-metadata'),
+  fetchAssetMetadata: jest.fn(),
+}));
 jest.mock('../../lib/Braze', () => ({
   BrazeWrapper: {getDeviceId: jest.fn()},
 }));
@@ -43,6 +52,7 @@ jest.mock('./coin-registry', () => ({
   subscribeCoinCatalog: () => () => {},
 }));
 jest.mock('../../constants/config', () => ({
+  ...jest.requireActual('../../constants/config'),
   BASE_PRICE_ALERTS_URL: 'https://test.example',
 }));
 jest.mock('../../api/price-alerts', () => ({
@@ -64,6 +74,7 @@ let publish: () => void;
 let foreground: (state: string) => void;
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(fetchAssetMetadata).mockResolvedValue(undefined);
   jest
     .mocked(BrazeWrapper.getDeviceId)
     .mockResolvedValue(mockAcknowledged.brazeDeviceId);
@@ -111,7 +122,10 @@ beforeEach(() => {
       if (typeof action === 'function')
         return action(mockStore.dispatch, mockStore.getState, undefined);
       if (action.type === 'WATCHLIST/UPDATE') {
-        mockState = {...mockState, WATCHLIST: action.payload};
+        mockState = {
+          ...mockState,
+          WATCHLIST: watchlistReducer(mockState.WATCHLIST, action),
+        };
         publish();
       }
       return action;
@@ -126,6 +140,75 @@ beforeEach(() => {
   }) as any);
 });
 afterEach(() => jest.restoreAllMocks());
+
+describe('initial watchlist order', () => {
+  const initial = initialWatchlistState.items;
+  const metadata = Object.fromEntries(
+    initial.map((item, i) => [
+      selectorKey(item.selector),
+      {marketCapUsd: i + 1, isStableCoin: false},
+    ]),
+  );
+  beforeEach(() => {
+    (checkNotifications as jest.Mock).mockResolvedValue({
+      status: RESULTS.GRANTED,
+    });
+  });
+  it('seeds the eight defaults once, after an unavailable or incomplete response', async () => {
+    jest
+      .mocked(fetchAssetMetadata)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({'native:btc': metadata['native:btc']})
+      .mockResolvedValueOnce(metadata);
+    render(<LifecycleProbe />);
+    await act(tick);
+    expect(fetchAssetMetadata).toHaveBeenCalledWith('native');
+    expect(mockState.WATCHLIST.items).toEqual(initial);
+    const resume = () =>
+      act(async () => {
+        foreground('active');
+        await tick();
+      });
+    await resume();
+    expect(mockState.WATCHLIST.items).toEqual(initial);
+    await resume();
+    expect(mockState.WATCHLIST.items).toEqual([...initial].reverse());
+    expect(mockState.WATCHLIST.defaultOrderSet).toBe(true);
+    await resume();
+    expect(fetchAssetMetadata).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves edits made while the native response is in flight', async () => {
+    const slow = pending();
+    jest.mocked(fetchAssetMetadata).mockReturnValueOnce(slow.promise);
+    render(<LifecycleProbe />);
+    await act(tick);
+    const items = [...initial.slice(1), initial[0]];
+    mockStore.dispatch(updateWatchlist({...mockState.WATCHLIST, items}));
+    await act(async () => {
+      slow.resolve(metadata);
+      await tick();
+    });
+    expect(mockState.WATCHLIST.items).toEqual(items);
+    // Returning to the original sequence manually must not opt back in.
+    mockStore.dispatch(
+      updateWatchlist({...mockState.WATCHLIST, items: initial}),
+    );
+    await act(async () => {
+      foreground('active');
+      await tick();
+    });
+    expect(fetchAssetMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an existing custom list alone, including an empty list', async () => {
+    mockState.WATCHLIST.items = [];
+    render(<LifecycleProbe />);
+    await act(tick);
+    expect(fetchAssetMetadata).not.toHaveBeenCalled();
+    expect(mockState.WATCHLIST.items).toEqual([]);
+  });
+});
 
 describe('repair 2.5: permission initialization', () => {
   it('probes while permission is pending without sending guessed registration preferences', async () => {

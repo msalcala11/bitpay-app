@@ -1,108 +1,109 @@
-import {searchWatchlistCoins} from './coinSearch';
+import {indexWatchlistCoins, searchWatchlistCoins} from './coinSearch';
+import {buildCoinCatalog} from '../../store/watchlist/coins';
 import {
-  buildCoinCatalog,
-  WATCHLIST_BROWSE_ORDER,
-} from '../../store/watchlist/coins';
+  orderByMarketCap,
+  type AssetMetadata,
+} from '../../store/watchlist/asset-metadata';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
+
+const token = (symbol: string, address: string, name = symbol) => ({
+  name,
+  symbol,
+  address,
+  decimals: 18,
+  logoURI: name + '.png',
+});
 const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
-  tokenOptionsByAddress: {},
-  tokenDataByAddress: {},
-});
-it('uses the fixed browse order, omits watched coins, and retains them in search', () => {
-  const btc = catalog.byId.get('coin:btc')!;
-  expect(
-    searchWatchlistCoins(catalog, [], '', 50).map(coin => coin.id),
-  ).toEqual(
-    WATCHLIST_BROWSE_ORDER.filter(
-      symbol => !['arb', 'op'].includes(symbol),
-    ).map(symbol => `coin:${symbol}`),
-  );
-  expect(
-    searchWatchlistCoins(catalog, [btc], '', 50).some(
-      coin => coin.id === btc.id,
-    ),
-  ).toBe(false);
-  expect(searchWatchlistCoins(catalog, [btc], 'bitcoin', 50)).toContain(btc);
-  expect(searchWatchlistCoins(catalog, [], 'nomatch', 50)).toEqual([]);
-});
-
-const arbAddress = '0x912ce59144191c1204e64559fe8253a0e49e6548';
-const arbEthereumAddress = '0xb50721bcf8d664c30412cfbc6cf7a15145234ad1';
-const opAddress = '0x4200000000000000000000000000000000000042';
-const arb = {name: 'Arbitrum', symbol: 'ARB', logoURI: 'arb.png', decimals: 18};
-const op = {name: 'Optimism', symbol: 'OP', logoURI: 'op.png', decimals: 18};
-
-const listedCatalog = buildCoinCatalog(SupportedCurrencyOptions, {
   tokenOptionsByAddress: {
-    '0xunrelated_arb': {...arb, address: '0xunrelated', logoURI: 'other.png'},
-    [arbAddress + '_arb']: {...arb, address: arbAddress},
-    [arbEthereumAddress + '_e']: {...arb, address: arbEthereumAddress},
-    [opAddress + '_op']: {...op, address: opAddress},
+    '0xabc_e': token('MET', '0xABC', 'Meta Coin'),
+    '0xdef_m': token('MET', '0xDEF', 'Meta Coin'),
+    '0xabc_m': token('MET', '0xABC', 'Another'),
+    '0xfee_e': token('XUSDT', '0xFEE', 'Wrapped USDT'),
+    MintAb_sol: token('SO', 'MintAb'),
+    Mintab_sol: token('SO2', 'Mintab'),
+    '0xabc_unknown': token('UNSUPPORTED', '0xABC'),
   },
   tokenDataByAddress: {},
 });
+const market = (marketCapUsd: number | null, isStableCoin = false) => ({
+  marketCapUsd,
+  isStableCoin,
+});
+const assets: AssetMetadata = {
+  'native:btc': market(100),
+  'token:eth:0xabc': market(80),
+  'token:matic:0xabc': market(200, true),
+  'token:matic:0xdef': market(900),
+  'token:sol:MintAb': market(50),
+  'token:sol:Mintab': market(null),
+  'token:eth:0xunknown': market(5000),
+};
+const coins = orderByMarketCap(catalog.coins, assets);
+const rows = indexWatchlistCoins(coins, []);
+const find = (name: string) => coins.find(coin => coin.name === name)!;
 
-it('includes the listed ARB and OP coins in prototype order once the registry loads', () => {
-  const results = searchWatchlistCoins(listedCatalog, [], '', 50);
-  expect(results.map(coin => coin.symbol.toLowerCase())).toEqual(
-    WATCHLIST_BROWSE_ORDER,
+it('orders the verified catalog using exact selectors and keeps unmapped and unpriced coins', () => {
+  expect(coins.slice(0, 3).map(c => c.symbol)).toEqual(['BTC', 'MET', 'SO']);
+  expect(coins[1].selector).toEqual({chain: 'eth', tokenAddress: '0xabc'});
+  expect(coins.filter(c => c.name === 'Meta Coin')).toHaveLength(1);
+  expect(coins).toHaveLength(catalog.coins.length);
+  expect(find('UNSUPPORTED')).toBeUndefined();
+  expect(coins.indexOf(find('SO2'))).toBeLessThan(
+    coins.indexOf(find('Another')),
   );
-  const featuredArb = results.find(coin => coin.symbol === 'ARB')!;
-  expect(featuredArb.image).toEqual({uri: 'arb.png'});
-  expect(
-    listedCatalog.match({
-      currencyAbbreviation: 'arb',
-      chain: 'eth',
-      tokenAddress: arbEthereumAddress,
-    }),
-  ).toBe(featuredArb);
-  expect(
-    listedCatalog.match({
-      currencyAbbreviation: 'arb',
-      chain: 'arb',
-      tokenAddress: arbAddress,
-    }),
-  ).toBe(featuredArb);
-  expect(featuredArb.selector).toEqual({
-    chain: 'eth',
-    tokenAddress: arbEthereumAddress,
-  });
-  expect(results.find(coin => coin.symbol === 'OP')?.selector).toEqual({
-    chain: 'op',
-    tokenAddress: opAddress,
-  });
+  expect(coins.indexOf(find('Another'))).toBeLessThan(
+    coins.indexOf(catalog.byId.get('coin:usdc')!),
+  );
+  expect(catalog.coins.map(c => c.displayKey)).not.toEqual(
+    coins.map(c => c.displayKey),
+  );
 });
 
-it('omits watched ARB/OP from browse while retaining their same grouped identities in search', () => {
-  const watched = searchWatchlistCoins(listedCatalog, [], '', 50).filter(coin =>
-    ['ARB', 'OP'].includes(coin.symbol),
+it('retains verified assets and puts known stablecoins last without BWS metadata', () => {
+  const fallback = orderByMarketCap(catalog.coins);
+  expect(fallback).toHaveLength(catalog.coins.length);
+  expect(fallback.indexOf(catalog.byId.get('coin:usdc')!)).toBeGreaterThan(
+    fallback.indexOf(find('Meta Coin')),
   );
-  const browse = searchWatchlistCoins(listedCatalog, watched, '  ', 50);
-  for (const coin of watched) {
-    expect(browse).not.toContain(coin);
-    expect(
-      searchWatchlistCoins(listedCatalog, watched, coin.symbol, 50),
-    ).toContain(coin);
-  }
+  expect(fallback.indexOf(catalog.byId.get('coin:usdt')!)).toBeGreaterThan(
+    fallback.indexOf(find('Wrapped USDT')),
+  );
+  expect(fallback[0].symbol).toEqual('BTC');
 });
 
-it('does not substitute another token with the same name and symbol when a featured asset is unavailable', () => {
-  const unrelatedCatalog = buildCoinCatalog(SupportedCurrencyOptions, {
-    tokenOptionsByAddress: {
-      '0xother_arb': {...arb, address: '0xother'},
-      '0xother_op': {...op, address: '0xother'},
-    },
+it('hides watched assets in browse and includes them in case- and whitespace-insensitive search', () => {
+  const watched = indexWatchlistCoins(coins, [
+    find('Meta Coin'),
+    catalog.byId.get('coin:btc')!,
+  ]);
+  const browse = searchWatchlistCoins(watched, '  ');
+  expect(browse.some(({coin}) => ['MET', 'BTC'].includes(coin.symbol))).toBe(
+    false,
+  );
+  expect(searchWatchlistCoins(watched, 'mETa cOIn')).toEqual([
+    expect.objectContaining({coin: find('Meta Coin'), watched: true}),
+  ]);
+  expect(searchWatchlistCoins(watched, 'btc')[0].watched).toBe(true);
+  expect(searchWatchlistCoins(rows, 'no-such-coin')).toEqual([]);
+  expect(searchWatchlistCoins(rows, 'euroc')[0].coin.id).toBe('coin:eurc');
+  expect(searchWatchlistCoins(rows, 'matic')[0].coin.id).toBe('coin:pol');
+  expect(
+    searchWatchlistCoins(rows, 'usdt').map(row => row.coin.symbol),
+  ).toEqual(['USDT', 'XUSDT']);
+});
+
+it('makes every result beyond the old browse and search limits available to FlatList', () => {
+  const tokens = Array.from({length: 130}, (_, i) =>
+    token('AAA' + i, '0x' + i),
+  );
+  const listed = buildCoinCatalog([], {
+    tokenOptionsByAddress: Object.fromEntries(
+      tokens.map(t => [t.address + '_e', t]),
+    ),
     tokenDataByAddress: {},
   });
-  expect(
-    searchWatchlistCoins(unrelatedCatalog, [], '', 50).some(coin =>
-      ['ARB', 'OP'].includes(coin.symbol),
-    ),
-  ).toBe(false);
-});
-it('caps search results and treats EUROC as EURC', () => {
-  expect(searchWatchlistCoins(catalog, [], 'coin', 2)).toHaveLength(2);
-  expect(searchWatchlistCoins(catalog, [], 'euroc', 50)[0].id).toBe(
-    'coin:eurc',
-  );
+  const entries = indexWatchlistCoins(listed.coins, []);
+  expect(searchWatchlistCoins(entries, '')).toHaveLength(130);
+  expect(searchWatchlistCoins(entries, 'aaa')).toHaveLength(130);
+  expect(searchWatchlistCoins(entries, 'aaa129')[0].coin.symbol).toBe('AAA129');
 });

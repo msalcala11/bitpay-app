@@ -6,7 +6,9 @@ import {BrazeWrapper} from '../../lib/Braze';
 import type {PriceAlertThreshold} from '../../api/price-alerts/price-alerts.types';
 import {getCoinCatalog} from './coin-registry';
 import {PriceAlertQueue} from './price-alerts.queue';
-import {updateWatchlist} from './watchlist.reducer';
+import {needsDefaultOrder, updateWatchlist} from './watchlist.reducer';
+import {fetchAssetMetadata, orderByMarketCap} from './asset-metadata';
+import {selectorKey} from './coins';
 import type {WatchlistCoin} from './watchlist.models';
 
 const queues = new WeakMap<object, PriceAlertQueue>();
@@ -53,6 +55,29 @@ export const queueFor = (dispatch: AppDispatch, getState: () => RootState) => {
   }
   return queue;
 };
+
+export const seedDefaultWatchlist =
+  (): Effect<Promise<void>> => async (dispatch, getState) => {
+    if (!needsDefaultOrder(getState().WATCHLIST)) return;
+    const assets = await fetchAssetMetadata('native');
+    const current = getState().WATCHLIST;
+    if (!assets || !needsDefaultOrder(current)) return;
+    // Retry an incomplete first snapshot on the next foreground.
+    if (
+      !current.items.every(item =>
+        Number.isFinite(assets[selectorKey(item.selector)]?.marketCapUsd),
+      )
+    ) {
+      return;
+    }
+    dispatch(
+      updateWatchlist({
+        ...current,
+        items: orderByMarketCap(current.items, assets),
+        defaultOrderSet: true,
+      }),
+    );
+  };
 
 export const syncPriceAlerts =
   (): Effect<Promise<void>> => (dispatch, getState) =>

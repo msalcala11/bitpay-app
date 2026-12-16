@@ -1,17 +1,11 @@
 import axios from 'axios';
 import {Effect} from '../index';
-import {BASE_FIATRATES_MARKETSTATS_URL_DEVELOPMENT} from '@env';
-import {BASE_BWS_URL} from '../../constants/config';
+import {BASE_MARKET_DATA_URL} from '../../constants/config';
 import {logManager} from '../../managers/LogManager';
 import {updateMarketStats} from './market-stats.actions';
 import {MarketStatsItem} from './market-stats.models';
 
-const FIATRATES_MARKETSTATS_BASE_URL =
-  __DEV__ && BASE_FIATRATES_MARKETSTATS_URL_DEVELOPMENT
-    ? BASE_FIATRATES_MARKETSTATS_URL_DEVELOPMENT
-    : BASE_BWS_URL;
-
-const MARKET_STATS_BASE_URL = `${FIATRATES_MARKETSTATS_BASE_URL}/v1/marketstats`;
+const MARKET_STATS_BASE_URL = `${BASE_MARKET_DATA_URL}/v1/marketstats`;
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined => {
   return value != null && typeof value === 'object'
