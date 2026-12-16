@@ -1,10 +1,19 @@
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
-import type {WatchlistCoin} from '../../store/watchlist/watchlist.models';
+import type {
+  WatchlistAsset,
+  WatchlistCoin,
+} from '../../store/watchlist/watchlist.models';
 import type {CoinCatalog} from '../../store/watchlist/coins';
 import {getCoinCatalog} from '../../store/watchlist/coin-registry';
-import type {Rates, FiatRateSeriesCache} from '../../store/rate/rate.models';
+import {
+  getFiatRateSeriesCacheKey,
+  type Rates,
+  type FiatRateSeriesCache,
+} from '../../store/rate/rate.models';
+import {TOKEN_PRICE_REFERENCE_MAX_AGE_MS} from '../../store/wallet/effects/rates/tokenPriceGuard';
 import buildHomeExchangeRateItems from '../tabs/home/homeExchangeRates';
 import {getAssetCurrentDisplayQuoteRate} from '../../utils/portfolio/displayCurrency';
+import {getFiatRateChangeForTimeframe} from '../../utils/portfolio/rate';
 import {
   getCurrencyAbbreviation,
   calculatePercentageDifference,
@@ -33,6 +42,50 @@ export const watchlistAsset = (
       }
     : {currencyAbbreviation: coin.symbol.toLowerCase(), ...selector};
 };
+
+const historicalQuote = (
+  asset: WatchlistAsset,
+  fiatCode: string,
+  cache: FiatRateSeriesCache,
+  livePrice?: number,
+) => {
+  const coin = asset.currencyAbbreviation;
+  const key = getFiatRateSeriesCacheKey(fiatCode, coin, '1D', asset);
+  const points = cache[key]?.points;
+  if (!points?.length) return;
+
+  const latest = points[points.length - 1];
+  const nowMs = Date.now();
+  const ageMs = nowMs - latest.ts;
+  if (
+    !Number.isFinite(latest.rate) ||
+    latest.rate <= 0 ||
+    !(ageMs >= 0 && ageMs <= TOKEN_PRICE_REFERENCE_MAX_AGE_MS)
+  ) {
+    return;
+  }
+
+  const currentPrice = livePrice ?? latest.rate;
+  // The chart helper clamps to the first point. Require coverage back to yesterday.
+  const dayAgo = nowMs - 24 * 60 * 60 * 1000;
+  if (points[0].ts > dayAgo + TOKEN_PRICE_REFERENCE_MAX_AGE_MS) {
+    return {currentPrice};
+  }
+  const change = getFiatRateChangeForTimeframe({
+    fiatRateSeriesCache: cache,
+    fiatCode,
+    currencyAbbreviation: coin,
+    identity: asset,
+    timeframe: '1D',
+    currentRate: currentPrice,
+    nowMs,
+  });
+  return {
+    currentPrice,
+    average: change && Number(change.percentChange.toFixed(2)),
+  };
+};
+
 export const buildWatchlistRows = (
   items: WatchlistCoin[],
   rates: Rates,
@@ -61,7 +114,7 @@ export const buildWatchlistRows = (
         ? row.tokenAddress === asset.tokenAddress
         : row.tokenAddress.toLowerCase() === asset.tokenAddress.toLowerCase();
     });
-    const currentPrice = builtin
+    const livePrice = builtin
       ? builtin.currentPrice
       : getAssetCurrentDisplayQuoteRate({...asset, rates, quoteCurrency});
     const key = getCurrencyAbbreviation(
@@ -71,18 +124,23 @@ export const buildWatchlistRows = (
     const previous = lastDayRates[key]?.find(
       rate => rate.code.toUpperCase() === quoteCurrency.toUpperCase(),
     )?.rate;
+    const average = builtin
+      ? builtin.average
+      : livePrice && previous
+      ? calculatePercentageDifference(livePrice, previous)
+      : undefined;
+    const fallback =
+      livePrice == null || average == null
+        ? historicalQuote(asset, quoteCurrency, fiatRateSeriesCache, livePrice)
+        : undefined;
     return {
       ...asset,
       id: coin.id,
       currencyName: coin.name,
       currencyAbbreviation: coin.symbol,
       img: watchlistImage(coin),
-      currentPrice,
-      average: builtin
-        ? builtin.average
-        : currentPrice && previous
-        ? calculatePercentageDifference(currentPrice, previous)
-        : undefined,
+      currentPrice: livePrice ?? fallback?.currentPrice,
+      average: average ?? fallback?.average,
     };
   });
 };

@@ -6,7 +6,12 @@ import {
 import buildHomeExchangeRateItems from '../tabs/home/homeExchangeRates';
 import {buildCoinCatalog} from '../../store/watchlist/coins';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
-import type {Rates} from '../../store/rate/rate.models';
+import {
+  getFiatRateSeriesCacheKey,
+  type FiatRateSeriesCache,
+  type Rates,
+} from '../../store/rate/rate.models';
+import {TOKEN_PRICE_REFERENCE_MAX_AGE_MS} from '../../store/wallet/effects/rates/tokenPriceGuard';
 jest.mock('../tabs/home/homeExchangeRates', () => jest.fn(() => []));
 jest.mock('../../utils/helper-methods', () => ({
   getCurrencyAbbreviation: (name: string) => name,
@@ -261,6 +266,123 @@ it('keeps stablecoins, and listed unheld tokens with their own images and missin
   expect(rows[1].currentPrice).toBeUndefined();
   expect(rows[1].average).toBeUndefined();
   expect(watchlistImage(coin)).toBe('https://example.test/list.png');
+});
+
+describe('watchlist chart-price fallback', () => {
+  const now = Date.UTC(2026, 11, 16, 19, 45);
+  const dayAgo = now - 24 * 60 * 60 * 1000;
+  const recent = now - 3 * 60 * 1000;
+  const ape = buildCoinCatalog(SupportedCurrencyOptions, {
+    tokenOptionsByAddress: {},
+    tokenDataByAddress: {},
+  }).byId.get('coin:ape')!;
+  const token = {
+    id: 'coin:sample',
+    name: 'Sample',
+    symbol: 'SAMPLE',
+    image: {uri: ''},
+    selector: {chain: 'eth', tokenAddress: '0xAbC'},
+  };
+  const series = (start: number, end: number) => ({
+    fetchedOn: now,
+    points: [
+      {ts: dayAgo, rate: start},
+      {ts: recent, rate: end},
+    ],
+  });
+  const row = (
+    history: FiatRateSeriesCache,
+    rates: Rates = {},
+    previous: Rates = {},
+  ) => buildWatchlistRows([token], rates, previous, 'USD', history)[0];
+  const key = getFiatRateSeriesCacheKey('USD', 'sample', '1D', token.selector);
+  const spot = (rate: number) => ({
+    '0xAbC': [{code: 'USD', rate, name: 'US Dollar', ts: now, fetchedOn: now}],
+  });
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    (buildHomeExchangeRateItems as jest.Mock).mockReturnValue([]);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('prices built-in and listed tokens without wallet quotes in the requested fiat currency', () => {
+    const cache = {
+      [getFiatRateSeriesCacheKey('EUR', 'ape', '1D', watchlistAsset(ape))]:
+        series(4, 5),
+      'EUR:sample:1D:eth:0xabc': series(8, 6),
+      [key]: series(20, 30),
+    };
+    const rows = buildWatchlistRows([ape, token], {}, {}, 'EUR', cache);
+    expect(rows[0]).toMatchObject({currentPrice: 5, average: 25});
+    expect(rows[1]).toMatchObject({currentPrice: 6, average: -25});
+  });
+
+  it('keeps live values and uses the live price when only the 24h change is missing', () => {
+    const cache = {[key]: series(4, 5)};
+    expect(row(cache, spot(6), spot(8))).toMatchObject({
+      currentPrice: 6,
+      average: -25,
+    });
+    expect(row(cache, spot(6))).toMatchObject({currentPrice: 6, average: 50});
+  });
+
+  it('shows a price without inventing a change from a single point or short history', () => {
+    const latest = {ts: recent, rate: 5};
+    for (const points of [[latest], [{ts: now - 3600000, rate: 4}, latest]]) {
+      const result = row({[key]: {fetchedOn: now, points}});
+      expect(result.currentPrice).toBe(5);
+      expect(result.average).toBeUndefined();
+    }
+    expect(row({[key]: series(5, 5)}).average).toBe(0);
+  });
+
+  it('ignores stale or invalid quotes even when the history was just fetched', () => {
+    for (const last of [
+      {ts: now - TOKEN_PRICE_REFERENCE_MAX_AGE_MS - 1, rate: 9},
+      {ts: now + 60000, rate: 9},
+      {ts: recent, rate: 0},
+      {ts: recent, rate: NaN},
+      {ts: recent, rate: Infinity},
+    ]) {
+      const result = row({
+        [key]: {fetchedOn: now, points: [{ts: dayAgo, rate: 4}, last]},
+      });
+      expect(result.currentPrice).toBeUndefined();
+      expect(result.average).toBeUndefined();
+    }
+  });
+
+  it('allows one missed sample at the boundaries and rounds the change like other watchlist rows', () => {
+    const points = [
+      {ts: dayAgo + 5 * 60 * 1000, rate: 3},
+      {ts: now - TOKEN_PRICE_REFERENCE_MAX_AGE_MS, rate: 4},
+    ];
+    expect(row({[key]: {fetchedOn: now, points}})).toMatchObject({
+      currentPrice: 4,
+      average: 33.33,
+    });
+  });
+
+  it('never borrows rates from another contract, chain, fiat currency or ticker-only entry', () => {
+    const result = row({
+      'USD:sample:1D:eth:0xdef': series(1, 2),
+      'USD:sample:1D:base:0xabc': series(1, 3),
+      'EUR:sample:1D:eth:0xabc': series(1, 4),
+      'USD:sample:1D': series(1, 5),
+    });
+    expect(result.currentPrice).toBeUndefined();
+    expect(result.average).toBeUndefined();
+  });
+
+  it('keeps case-sensitive Solana mints separate', () => {
+    const sol = {...token, selector: {chain: 'sol', tokenAddress: 'MintAb'}};
+    const [result] = buildWatchlistRows([sol], {}, {}, 'USD', {
+      'USD:sample:1D:sol:MintAb': series(2, 3),
+      'USD:sample:1D:sol:mintab': series(1, 4),
+    });
+    expect(result).toMatchObject({currentPrice: 3, average: 50});
+  });
 });
 
 it('prices the chosen exact token even when another contract shares its ticker', () => {
