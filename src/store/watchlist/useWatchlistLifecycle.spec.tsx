@@ -1,3 +1,4 @@
+import {Analytics} from '../analytics/analytics.effects';
 import React from 'react';
 import {act, render} from '@testing-library/react-native';
 import {AppState} from 'react-native';
@@ -328,4 +329,74 @@ it('retries a failed initial permission check on the next foreground', async () 
   });
   expect(checkNotifications).toHaveBeenCalledTimes(2);
   expect(mockState.WATCHLIST.permissionAllowed).toBe(true);
+});
+
+it('updates the active user’s ordered Watchlist and alert properties after hydration and changes', async () => {
+  const profile = jest.spyOn(Analytics, 'watchlistProfile');
+  mockState.APP.appWasInit = false;
+  jest
+    .mocked(checkNotifications)
+    .mockResolvedValue({status: RESULTS.GRANTED, settings: {}});
+  render(<LifecycleProbe />);
+  await act(tick);
+  expect(profile).not.toHaveBeenCalled();
+  mockState.APP.appWasInit = true;
+  await act(async () => {
+    publish();
+    await tick();
+  });
+  const initial = initialWatchlistState.items.map(item =>
+    item.symbol.toLowerCase(),
+  );
+  expect(profile).toHaveBeenLastCalledWith('A', {
+    watchlist_assets: initial,
+    watchlist_count: 8,
+    price_alert_count: 0,
+    price_alerts_enabled: true,
+  });
+  const key = priceAlertsContextKey('aa');
+  const restored = {
+    coin: 'sol',
+    assetKey: 'native:sol',
+    thresholdPct: 10,
+    code: 'USD',
+  };
+  const context = mockState.WATCHLIST.contexts[key];
+  const items = [...mockState.WATCHLIST.items].reverse().slice(1);
+  await act(async () => {
+    mockStore.dispatch(
+      updateWatchlist({
+        ...mockState.WATCHLIST,
+        items,
+        priceAlertsEnabled: false,
+        contexts: {
+          [key]: {
+            ...context,
+            alerts: {
+              'coin:btc': {
+                alert: {
+                  coin: 'btc',
+                  thresholdPct: 10,
+                  code: 'USD',
+                  assetKey: 'native:btc',
+                },
+              },
+            },
+            unresolved: [restored, restored],
+          },
+          inactive: {...emptyAlertContext(), unresolved: [{coin: 'ltc'}]},
+        },
+      }),
+    );
+    await tick();
+  });
+  expect(profile).toHaveBeenLastCalledWith('A', {
+    watchlist_assets: initial.reverse().slice(1),
+    watchlist_count: 7,
+    price_alert_count: 2,
+    price_alerts_enabled: false,
+  });
+  profile.mockClear();
+  publish();
+  expect(profile).not.toHaveBeenCalled();
 });

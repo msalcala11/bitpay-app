@@ -1,3 +1,4 @@
+import {type WatchlistProperties} from '../watchlist/watchlist.analytics';
 import {Effect} from '..';
 import {check, request, RESULTS, PERMISSIONS} from 'react-native-permissions';
 import {APP_ANALYTICS_ENABLED} from '../../constants/config';
@@ -44,6 +45,13 @@ export const Analytics = (() => {
   let _isInitialized = false;
   let _initPromise: Promise<void> | null = null;
   let _isMergingUser = false;
+  let profile: {eid: string; properties: WatchlistProperties} | undefined;
+
+  const syncProfile = () => {
+    if (!APP_ANALYTICS_ENABLED || !_isInitialized || _isMergingUser || !profile)
+      return;
+    MixpanelWrapper.setUserProperties(profile.eid, profile.properties);
+  };
 
   const flushQueue = () => {
     const queue = _preInitQueue;
@@ -121,7 +129,18 @@ export const Analytics = (() => {
       async () => {
         await BrazeWrapper.identify(userEid, traits);
         await MixpanelWrapper.identify(userEid);
+        syncProfile();
       },
+
+    // Keep just the latest snapshot while identification or account merging is in flight.
+    watchlistProfile: (
+      eid: string | undefined,
+      properties: WatchlistProperties,
+    ) => {
+      if (!APP_ANALYTICS_ENABLED) return;
+      profile = eid ? {eid, properties} : undefined;
+      syncProfile();
+    },
 
     /**
      * Send an event through the analytics SDK when a screen has been viewed.
@@ -205,6 +224,7 @@ export const Analytics = (() => {
      */
     endMergingUser: () => {
       _isMergingUser = false;
+      syncProfile();
     },
     /**
      * Check if still merging user data.

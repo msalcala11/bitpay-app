@@ -773,6 +773,7 @@ const HomeRoot: React.FC<HomeScreenProps> = ({route, navigation}) => {
                     id="Home:linking-buttons"
                     onRender={logReactProfiler}>
                     <LinkingButtons
+                      tradeSource="HomeRoot"
                       receive={receiveLinkingButton}
                       send={sendLinkingButton}
                     />

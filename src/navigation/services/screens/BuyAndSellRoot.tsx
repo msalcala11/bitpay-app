@@ -1,3 +1,7 @@
+import {
+  tradeSourceProperties,
+  type TradeSource,
+} from '../../../store/analytics/trade-source';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import {findTokenByCoinAndChain} from '../utils/token-lookup';
@@ -667,6 +671,7 @@ const sellCryptoExchangesDefault: PreLoadPartnersData = {
 export type ExternalServicesContext = 'buyCrypto' | 'sellCrypto';
 
 export interface BuyAndSellRootProps {
+  tradeSource?: TradeSource;
   route?: any;
   navigation?: any;
 
@@ -750,6 +755,7 @@ const BuyAndSellRoot = ({
 
   // Real route params
   const context = route.params?.context;
+  const tradeSource = route.params?.tradeSource;
   const fromWallet = route.params?.fromWallet;
   const fromAccount = route.params?.fromAccount;
 
@@ -2547,6 +2553,7 @@ const BuyAndSellRoot = ({
 
     dispatch(
       Analytics.track('Requested Crypto Purchase', {
+        ...tradeSourceProperties(tradeSource),
         exchange: 'banxa',
         fiatAmount: offer.fiatAmount,
         fiatCurrency: offer.fiatCurrency,
@@ -2600,6 +2607,7 @@ const BuyAndSellRoot = ({
     }
 
     const newData: BanxaPaymentData = {
+      tradeSource,
       address,
       created_on: Date.now(),
       crypto_amount: Number(offer.amountReceiving),
@@ -2746,6 +2754,7 @@ const BuyAndSellRoot = ({
         ) {
           dispatch(
             Analytics.track('Requested Crypto Purchase', {
+              ...tradeSourceProperties(tradeSource),
               exchange: 'moonpay',
               fiatAmount: offer.fiatAmount,
               fiatCurrency: offer.fiatCurrency,
@@ -2816,6 +2825,7 @@ const BuyAndSellRoot = ({
 
                   dispatch(
                     Analytics.track('Requested Crypto Purchase', {
+                      ...tradeSourceProperties(tradeSource),
                       exchange: 'moonpay',
                       fiatAmount: offer.fiatAmount,
                       fiatCurrency: offer.fiatCurrency,
@@ -2899,6 +2909,7 @@ const BuyAndSellRoot = ({
     }
 
     const newData: MoonpayPaymentData = {
+      tradeSource,
       address,
       created_on: Date.now(),
       crypto_amount: Number(offer.amountReceiving),
@@ -2923,6 +2934,7 @@ const BuyAndSellRoot = ({
 
     dispatch(
       Analytics.track('Requested Crypto Purchase', {
+        ...tradeSourceProperties(tradeSource),
         exchange: 'moonpay',
         fiatAmount: offer.fiatAmount,
         fiatCurrency: offer.fiatCurrency,
@@ -3016,6 +3028,7 @@ const BuyAndSellRoot = ({
     };
 
     const checkoutParams = {
+      tradeSource,
       wallet: selectedWallet,
       toAddress: address,
       moonpayFormatData,
@@ -3109,6 +3122,7 @@ const BuyAndSellRoot = ({
     const chain = selectedWallet.chain;
 
     const newData: RampPaymentData = {
+      tradeSource,
       address,
       chain: destinationChain,
       created_on: Date.now(),
@@ -3132,6 +3146,7 @@ const BuyAndSellRoot = ({
 
     dispatch(
       Analytics.track('Requested Crypto Purchase', {
+        ...tradeSourceProperties(tradeSource),
         exchange: 'ramp',
         fiatAmount: offer.fiatAmount,
         fiatCurrency: offer.fiatCurrency,
@@ -3260,6 +3275,7 @@ const BuyAndSellRoot = ({
 
     dispatch(
       Analytics.track('Requested Crypto Purchase', {
+        ...tradeSourceProperties(tradeSource),
         exchange: 'sardine',
         fiatAmount: offer.fiatAmount,
         fiatCurrency: offer.fiatCurrency,
@@ -3338,6 +3354,10 @@ const BuyAndSellRoot = ({
       return;
     }
 
+    if (tradeSource)
+      dispatch(
+        BuyCryptoActions.rememberSardineSource(sardineExternalId, tradeSource),
+      );
     await openCheckoutWithInAppBrowser(
       checkoutUrl,
       t('Sardine Error'),
@@ -3409,6 +3429,7 @@ const BuyAndSellRoot = ({
         const coin = selectedWallet.currencyAbbreviation.toLowerCase();
 
         const newData: SimplexPaymentData = {
+          tradeSource,
           address,
           created_on: Date.now(),
           crypto_amount: offer.quoteData.digital_money.amount,
@@ -3433,6 +3454,7 @@ const BuyAndSellRoot = ({
 
         dispatch(
           Analytics.track('Requested Crypto Purchase', {
+            ...tradeSourceProperties(tradeSource),
             exchange: 'simplex',
             fiatAmount: offer.fiatAmount,
             fiatCurrency: offer.fiatCurrency,
@@ -3583,6 +3605,7 @@ const BuyAndSellRoot = ({
     }
 
     const newData: TransakPaymentData = {
+      tradeSource,
       address,
       chain: destinationChain,
       created_on: Date.now(),
@@ -3606,6 +3629,7 @@ const BuyAndSellRoot = ({
 
     dispatch(
       Analytics.track('Requested Crypto Purchase', {
+        ...tradeSourceProperties(tradeSource),
         exchange: 'transak',
         fiatAmount: offer.fiatAmount,
         fiatCurrency: offer.fiatCurrency,
@@ -3839,6 +3863,7 @@ const BuyAndSellRoot = ({
 
       dispatch(
         Analytics.track('Requested Crypto Purchase', {
+          ...tradeSourceProperties(tradeSource),
           exchange: 'transak',
           fiatAmount: offer.fiatAmount,
           fiatCurrency: offer.fiatCurrency,
@@ -3852,6 +3877,7 @@ const BuyAndSellRoot = ({
       showHeadlessScreen({
         name: ExternalServicesScreens.TRANSAK_BUY_HEADLESS_CHECKOUT,
         params: {
+          tradeSource,
           wallet,
           toAddress: address,
           offer,
@@ -4093,6 +4119,7 @@ const BuyAndSellRoot = ({
     }
 
     const newData: MoonpaySellOrderData = {
+      tradeSource,
       env: __DEV__ ? 'dev' : 'prod',
       wallet_id: selectedWallet.id,
       coin: selectedWallet.currencyAbbreviation.toUpperCase(),
@@ -4292,6 +4319,7 @@ const BuyAndSellRoot = ({
               parsedEventData.payload as RampSellCreatedEventPayload;
 
             const newData: RampSellOrderData = {
+              tradeSource,
               env: __DEV__ ? 'dev' : 'prod',
               wallet_id: selectedWallet.id,
               address_to: '',
@@ -4584,6 +4612,7 @@ const BuyAndSellRoot = ({
 
         dispatch(
           Analytics.track('Sell Crypto Order Created', {
+            ...tradeSourceProperties(tradeSource),
             exchange: 'simplex',
             cryptoAmount: offer.sellAmount,
             fiatAmount: offer.quoteData?.fiat_amount
@@ -4617,6 +4646,7 @@ const BuyAndSellRoot = ({
 
         navigation.goBack();
         navigation.navigate(ExternalServicesScreens.SIMPLEX_SELL_CHECKOUT, {
+          tradeSource,
           simplexQuoteOffer: offer,
           wallet: selectedWallet,
           amount: offer.sellAmount || +curValRef.current,

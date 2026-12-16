@@ -1883,6 +1883,7 @@ describe('incomingData', () => {
             status: 'paymentRequestSent',
             user_id: 'wallet1',
             is_embedded: isEmbeddedOrder,
+            tradeSource: 'PriceAlertPush',
           },
         }),
       );
@@ -1894,7 +1895,11 @@ describe('incomingData', () => {
       );
       expect(trackSpy).toHaveBeenCalledWith(
         'Purchased Buy Crypto',
-        expect.objectContaining({exchange: 'moonpay', isEmbedded}),
+        expect.objectContaining({
+          exchange: 'moonpay',
+          isEmbedded,
+          source: 'PriceAlertPush',
+        }),
       );
       trackSpy.mockRestore();
     },
@@ -1925,6 +1930,33 @@ describe('incomingData', () => {
       expect.stringContaining('Incoming-data (redirect): Ramp URL'),
     );
     expect(navigationResetSpy).toHaveBeenCalled();
+  });
+
+  it('matches Sardine completions to the local order even when redirects arrive out of order', async () => {
+    const store = configureTestStore({});
+    store.dispatch(BuyCryptoActions.rememberSardineSource('a', 'HomeRoot'));
+    store.dispatch(BuyCryptoActions.rememberSardineSource('b', 'Watchlist'));
+    const spy = jest.spyOn(Analytics, 'track');
+    try {
+      for (const id of ['b', 'a', 'unknown']) {
+        await store.dispatch(
+          incomingData(
+            `bitpay://sardine?sardineExternalId=${id}&order_id=paid&coin=ETH&chain=eth&tradeSource=PriceAlertPush`,
+          ),
+        );
+      }
+      const purchases = spy.mock.calls.filter(
+        ([name]) => name === 'Purchased Buy Crypto',
+      );
+      expect(purchases.map(([, properties]) => properties?.source)).toEqual([
+        'Watchlist',
+        'HomeRoot',
+        undefined,
+      ]);
+      expect(store.getState().BUY_CRYPTO.pendingSardineSources).toEqual({});
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('Should handle sardine URI with no sardineExternalId — logs warn and returns early', async () => {
@@ -2018,6 +2050,7 @@ describe('incomingData', () => {
             user_id: 'wallet1',
             payment_method: 'creditCard',
             is_headless: isHeadless,
+            tradeSource: 'Watchlist',
           },
         }),
       );
@@ -2029,7 +2062,11 @@ describe('incomingData', () => {
       );
       expect(trackSpy).toHaveBeenCalledWith(
         'Purchased Buy Crypto',
-        expect.objectContaining({exchange: 'transak', isEmbedded}),
+        expect.objectContaining({
+          exchange: 'transak',
+          isEmbedded,
+          source: 'Watchlist',
+        }),
       );
       trackSpy.mockRestore();
     },

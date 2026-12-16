@@ -75,9 +75,16 @@ it('navigates the EURC row using euroc and its chosen contract, not the displaye
     'ExchangeRate',
     expect.objectContaining({
       currencyAbbreviation: 'euroc',
+      tradeSource: 'Watchlist',
       chain: 'eth',
       tokenAddress: '0x1abaea1f7c830bd89acc67ec4af516284b1bc33c',
     }),
+  );
+  view.rerender(<WatchlistRow coin={coin} row={row} context="HomeRoot" />);
+  fireEvent.press(view.getByTestId('row'));
+  expect(mockNavigate).toHaveBeenLastCalledWith(
+    'ExchangeRate',
+    expect.objectContaining({tradeSource: 'HomeRoot'}),
   );
 });
 

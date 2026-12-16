@@ -114,6 +114,7 @@ export const WatchlistRow = ({
   const open = () => {
     if (!edit) {
       navigation.navigate('ExchangeRate', {
+        tradeSource: context,
         currencyName: coin.name,
         ...watchlistAsset(coin),
       });

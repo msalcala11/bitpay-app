@@ -29,6 +29,11 @@ import {
   type PermissionPromptResult,
 } from '../tabs/settings/notifications/notificationPermission';
 
+export const permissionPromptResult = (
+  result: PermissionPromptResult,
+  context: AlertScreenContext | 'PushNotifications',
+) => Analytics.track('Push Permission Prompt Result', {result, context});
+
 export type NotificationFix = 'none' | 'os' | 'blocked' | 'inapp';
 export const notificationFix = (
   status: string,
@@ -63,9 +68,7 @@ export const fixAlertNotifications =
         return;
       }
       answered = true;
-      dispatch(
-        Analytics.track('Push Permission Prompt Result', {result, context}),
-      );
+      dispatch(permissionPromptResult(result, context));
       onResult?.(result);
     };
     if (!selectAlertsAvailable(getState())) {

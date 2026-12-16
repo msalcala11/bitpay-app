@@ -1,3 +1,4 @@
+import {priceAlertCoin} from '../../store/watchlist/watchlist.analytics';
 import {useEffect, useSyncExternalStore, useRef} from 'react';
 import {useAppDispatch, useAppSelector} from '../../utils/hooks';
 import {
@@ -38,13 +39,19 @@ export const useExchangeRateLink = (
     if (resolved.link.notification_type === 'price_alert') {
       dispatch(
         Analytics.track('Price Alert Opened', {
-          coin: resolved.coin.symbol.toLowerCase(),
+          coin: priceAlertCoin(
+            resolved.coin,
+            resolved.link.currencyAbbreviation,
+          ),
           ...priceAlertOpenProperties(resolved.link),
         }),
       );
     }
     navigation.getParent()?.navigate('ExchangeRate', {
       ...resolved.asset,
+      ...(resolved.link.notification_type === 'price_alert' && {
+        tradeSource: 'PriceAlertPush',
+      }),
       currencyName: resolved.coin.name,
     });
   }, [catalog, dispatch, focused, link, navigation, ready]);

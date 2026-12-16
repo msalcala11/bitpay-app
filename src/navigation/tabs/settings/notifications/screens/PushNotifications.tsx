@@ -8,7 +8,11 @@ import {SettingsContainer} from '../../SettingsRoot';
 import {useAppDispatch, useAppSelector} from '../../../../../utils/hooks';
 import {TouchableOpacity} from '@components/base/TouchableOpacity';
 import {AppEffects} from '../../../../../store/app';
-import {showNotificationsDisabled} from '../notificationPermission';
+import {
+  showNotificationsDisabled,
+  type PermissionPromptResult,
+} from '../notificationPermission';
+import {permissionPromptResult} from '../../../../watchlist/notificationPrompts.effects';
 import {selectAlertsAvailable} from '../../../../../store/watchlist/watchlist.selectors';
 import {
   showPriceAlertError,
@@ -74,7 +78,12 @@ const PushNotifications = () => {
   const alertsAvailable = useAppSelector(selectAlertsAvailable);
   const [updatingAlerts, setUpdatingAlerts] = useState(false);
   const alertBusy = useRef(false);
-  const openSettings = useCallback(() => showNotificationsDisabled(), []);
+  const reportPermission = useCallback(
+    (result: PermissionPromptResult) => {
+      dispatch(permissionPromptResult(result, 'PushNotifications'));
+    },
+    [dispatch],
+  );
   const changeAlerts = async () => {
     if (alertBusy.current || !pushNotifications) {
       return;
@@ -111,15 +120,16 @@ const PushNotifications = () => {
           : true);
 
       if (permissionGranted) {
+        if (!systemEnabled) reportPermission('allowed');
         dispatch(AppEffects.setNotifications(nextPreference));
       } else {
-        openSettings();
+        showNotificationsDisabled(reportPermission);
       }
     } finally {
       isUpdatingRef.current = false;
       setPendingPreference(null);
     }
-  }, [dispatch, openSettings, pushNotifications]);
+  }, [dispatch, reportPermission, pushNotifications]);
 
   return (
     <SettingsContainer>

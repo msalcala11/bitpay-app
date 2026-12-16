@@ -1,3 +1,4 @@
+import {type TradeSource} from '../../../store/analytics/trade-source';
 import React, {
   useCallback,
   useMemo,
@@ -461,6 +462,7 @@ export type AssetContext = {
 };
 
 export type GlobalSelectParamList = {
+  tradeSource?: TradeSource;
   context: GlobalSelectModalContext;
   _preloadContent?: boolean;
   recipient?: {
@@ -968,8 +970,14 @@ const GlobalSelect: React.FC<GlobalSelectScreenProps | GlobalSelectProps> = ({
   // (uncompiled) behaviour.
   'use no memo';
   const {t} = useTranslation();
-  let {context, recipient, amount, selectedAccountAddress, assetContext} =
-    route.params || {};
+  let {
+    context,
+    recipient,
+    amount,
+    selectedAccountAddress,
+    assetContext,
+    tradeSource,
+  } = route.params || {};
   const [isFocused, setIsFocused] = useState(
     () => useAsModal || navigation.isFocused(),
   );
@@ -1677,7 +1685,10 @@ const GlobalSelect: React.FC<GlobalSelectScreenProps | GlobalSelectProps> = ({
           copayerId: wallet.credentials?.copayerId,
         });
       } else if (context === 'swapFrom') {
-        navigation.navigate('SwapCryptoRoot', {selectedWallet: wallet});
+        navigation.navigate('SwapCryptoRoot', {
+          selectedWallet: wallet,
+          tradeSource,
+        });
       } else {
         setReceiveWallet(wallet);
       }
@@ -1685,6 +1696,7 @@ const GlobalSelect: React.FC<GlobalSelectScreenProps | GlobalSelectProps> = ({
     [
       amount,
       context,
+      tradeSource,
       createProposalAndNavigate,
       dispatch,
       globalSelectOnDismiss,

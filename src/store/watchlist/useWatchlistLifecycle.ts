@@ -1,3 +1,5 @@
+import {watchlistProperties} from './watchlist.analytics';
+import {Analytics} from '../analytics/analytics.effects';
 import {useEffect} from 'react';
 import {AppState} from 'react-native';
 import {checkNotifications, RESULTS} from 'react-native-permissions';
@@ -22,6 +24,7 @@ export const useWatchlistLifecycle = () => {
     const dispatch = store.dispatch as AppDispatch;
     let disposed = false;
     let fingerprint = '';
+    let profileState: RootState['WATCHLIST'] | undefined;
     const refresh = async () => {
       void dispatch(seedDefaultWatchlist());
       const previous = store.getState().WATCHLIST.permissionAllowed;
@@ -55,15 +58,25 @@ export const useWatchlistLifecycle = () => {
     const changed = () => {
       const {APP, WATCHLIST} = store.getState();
       const pub = APP.identity[APP.network]?.pub;
+      const context = pub ? priceAlertsContextKey(pub) : '';
       const next = JSON.stringify([
         APP.appWasInit,
-        pub ? priceAlertsContextKey(pub) : '',
+        context,
         APP.brazeEid,
         APP.notificationsAccepted,
         WATCHLIST.permissionAllowed,
         WATCHLIST.priceAlertsEnabled,
         APP.defaultAltCurrency.isoCode,
       ]);
+      if (WATCHLIST !== profileState || next !== fingerprint) {
+        profileState = WATCHLIST;
+        if (APP.appWasInit && context && APP.brazeEid) {
+          Analytics.watchlistProfile(
+            APP.brazeEid,
+            watchlistProperties(WATCHLIST, context),
+          );
+        }
+      }
       if (next === fingerprint) {
         return;
       }

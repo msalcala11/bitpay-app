@@ -117,3 +117,29 @@ it('records removal with its alert and one-based reorder positions', () => {
     coin: 'btc',
   });
 });
+
+it('uses the token symbol returned by BWS in saved alert analytics', async () => {
+  const h = create();
+  const token = {
+    ...coin,
+    id: 'token:eth:0xabc',
+    symbol: 'IETHV2',
+    selector: {chain: 'eth', tokenAddress: '0xabc'},
+  };
+  (savePriceAlert as jest.Mock).mockReturnValue(async () => ({
+    ...token.selector,
+    thresholdPct: 10,
+    symbol: 'IETH V2',
+    code: 'USD',
+  }));
+  await h.dispatch(saveAlertFromUi(token, 10, 'WalletDetails'));
+  expect(Analytics.track).toHaveBeenCalledWith(
+    'Price Alert Saved',
+    expect.objectContaining({
+      coin: 'ieth v2',
+      is_edit: false,
+      context: 'WalletDetails',
+      threshold_pct: 10,
+    }),
+  );
+});

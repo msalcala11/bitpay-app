@@ -1,3 +1,4 @@
+import {tradeSourceProperties} from '../../../../store/analytics/trade-source';
 import {type NavigationProp, useNavigation} from '@react-navigation/native';
 import React, {useEffect, useState} from 'react';
 import {useTranslation} from 'react-i18next';
@@ -549,6 +550,7 @@ const ExchangeRateScreenLayout = ({
               cta: () => {
                 dispatch(
                   Analytics.track('Clicked Buy Crypto', {
+                    ...tradeSourceProperties(shared.tradeSource),
                     context: 'PriceChart',
                     coin: shared.assetContext.currencyAbbreviation || '',
                     chain: shared.assetContext.chain || '',
@@ -556,6 +558,7 @@ const ExchangeRateScreenLayout = ({
                 );
                 navigation.navigate(ExternalServicesScreens.ROOT_BUY_AND_SELL, {
                   context: 'buyCrypto',
+                  tradeSource: shared.tradeSource,
                   currencyAbbreviation:
                     shared.assetContext.currencyAbbreviation,
                   chain: shared.assetContext.chain,
@@ -566,6 +569,7 @@ const ExchangeRateScreenLayout = ({
               cta: () => {
                 dispatch(
                   Analytics.track('Clicked Sell Crypto', {
+                    ...tradeSourceProperties(shared.tradeSource),
                     context: 'PriceChart',
                     coin: shared.assetContext.currencyAbbreviation || '',
                     chain: shared.assetContext.chain || '',
@@ -573,6 +577,7 @@ const ExchangeRateScreenLayout = ({
                 );
                 navigation.navigate(ExternalServicesScreens.ROOT_BUY_AND_SELL, {
                   context: 'sellCrypto',
+                  tradeSource: shared.tradeSource,
                   currencyAbbreviation:
                     shared.assetContext.currencyAbbreviation,
                   chain: shared.assetContext.chain,
@@ -583,6 +588,7 @@ const ExchangeRateScreenLayout = ({
               cta: () => {
                 dispatch(
                   Analytics.track('Clicked Swap Crypto', {
+                    ...tradeSourceProperties(shared.tradeSource),
                     context: 'PriceChart',
                     coin: shared.assetContext.currencyAbbreviation || '',
                     chain: shared.assetContext.chain || '',
@@ -590,6 +596,7 @@ const ExchangeRateScreenLayout = ({
                 );
                 navigation.navigate('GlobalSelect', {
                   context: 'swapFrom',
+                  tradeSource: shared.tradeSource,
                   assetContext: shared.assetContext,
                 });
               },

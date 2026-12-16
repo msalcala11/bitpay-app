@@ -1,3 +1,4 @@
+import {type TradeSource} from '../../../../store/analytics/trade-source';
 import React from 'react';
 import {useWindowDimensions} from 'react-native';
 import {
@@ -68,6 +69,7 @@ export type ExchangeRateWalletWithUi = {
 };
 
 export type ExchangeRateSharedModel = {
+  tradeSource?: TradeSource;
   assetContext: ExchangeRateAssetContext;
   assetTotalFiatBalance: number;
   assetWallets: Wallet[];
@@ -490,6 +492,7 @@ const useExchangeRateSharedModel = (): ExchangeRateSharedModel => {
   ]);
 
   return {
+    tradeSource: params?.tradeSource,
     aboutToDisplay,
     assetContext,
     assetTotalFiatBalance,

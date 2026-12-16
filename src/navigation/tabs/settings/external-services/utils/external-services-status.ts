@@ -1,3 +1,4 @@
+import {tradeSourceProperties} from '../../../../../store/analytics/trade-source';
 import {Effect} from '../../../../../store';
 import {logManager} from '../../../../../managers/LogManager';
 import {Key, Wallet} from '../../../../../store/wallet/wallet.models';
@@ -919,6 +920,7 @@ export const moonpayRefreshTransactionDetails =
           if (depositArrived && !paymentRequest.sepa_purchase_reported) {
             dispatch(
               Analytics.track('Purchased Buy Crypto', {
+                ...tradeSourceProperties(paymentRequest.tradeSource),
                 exchange: 'moonpay',
                 fiatAmount: paymentRequest.fiat_total_amount || '',
                 feeAmount:

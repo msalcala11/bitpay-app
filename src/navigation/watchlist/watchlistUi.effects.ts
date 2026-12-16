@@ -1,3 +1,4 @@
+import {priceAlertCoin} from '../../store/watchlist/watchlist.analytics';
 import {Analytics} from '../../store/analytics/analytics.effects';
 import type {
   PriceAlert,
@@ -210,7 +211,7 @@ export const removeCoinFromUi =
     if (alert) {
       dispatch(
         Analytics.track('Price Alert Turned Off', {
-          coin: coin.symbol.toLowerCase(),
+          coin: priceAlertCoin(coin, alert.symbol),
           threshold_pct: alert.thresholdPct,
           method: 'removed_from_watchlist',
           context,
@@ -250,7 +251,7 @@ export const saveAlertFromUi =
       }
       dispatch(
         Analytics.track('Price Alert Saved', {
-          coin: coin.symbol.toLowerCase(),
+          coin: priceAlertCoin(coin, saved.symbol),
           threshold_pct: saved.thresholdPct,
           is_edit: !!previous,
           ...(previous ? {previous_threshold_pct: previous.thresholdPct} : {}),
@@ -275,7 +276,7 @@ export const turnOffAlertFromUi =
     if (alert) {
       dispatch(
         Analytics.track('Price Alert Turned Off', {
-          coin: coin.symbol.toLowerCase(),
+          coin: priceAlertCoin(coin, alert.symbol),
           threshold_pct: alert.thresholdPct,
           method: 'turn_off',
           context,

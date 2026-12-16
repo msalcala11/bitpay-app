@@ -67,7 +67,10 @@ it('tracks the resolved coin and numeric alert details once when the screen gain
   expect(navigate).toHaveBeenCalledTimes(1);
   expect(navigate).toHaveBeenCalledWith(
     'ExchangeRate',
-    expect.objectContaining({currencyName: 'Bitcoin'}),
+    expect.objectContaining({
+      currencyName: 'Bitcoin',
+      tradeSource: 'PriceAlertPush',
+    }),
   );
 });
 
@@ -147,4 +150,42 @@ it('ignores unknown assets and opens ordinary exchange rates without tracking an
   rerender(<Harness link={{currencyAbbreviation: 'btc', ...details}} />);
   expect(navigate).toHaveBeenCalledTimes(1);
   expect(Analytics.track).not.toHaveBeenCalled();
+  expect(navigate.mock.calls[0][1]).not.toHaveProperty('tradeSource');
+});
+
+it('preserves the BWS token symbol for analytics and routes with the exact catalog asset', () => {
+  mockCatalog = buildCoinCatalog([], {
+    tokenDataByAddress: {},
+    tokenOptionsByAddress: {
+      '0xa_e': {
+        name: 'Instadapp ETH v2',
+        symbol: 'IETHV2',
+        address: '0xa',
+        decimals: 18,
+      },
+    },
+  });
+  render(
+    <Harness
+      link={{
+        ...alert,
+        ...details,
+        currencyAbbreviation: 'ieth+v2',
+        chain: 'eth',
+        tokenAddress: '0xa',
+      }}
+    />,
+  );
+  expect(Analytics.track).toHaveBeenCalledWith(
+    'Price Alert Opened',
+    expect.objectContaining({coin: 'ieth v2'}),
+  );
+  expect(navigate).toHaveBeenCalledWith(
+    'ExchangeRate',
+    expect.objectContaining({
+      currencyAbbreviation: 'iethv2',
+      tokenAddress: '0xa',
+      tradeSource: 'PriceAlertPush',
+    }),
+  );
 });

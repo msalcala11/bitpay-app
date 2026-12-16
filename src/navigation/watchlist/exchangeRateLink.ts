@@ -26,7 +26,10 @@ const decode = (value?: string) => {
 export const parseExchangeRateLink = (
   params: ExchangeRateLink,
 ): ExchangeRateLink => ({
-  currencyAbbreviation: decode(params.currencyAbbreviation)?.toLowerCase(),
+  // BWS builds this query using URLSearchParams, which encodes spaces as +.
+  currencyAbbreviation: decode(
+    params.currencyAbbreviation?.replace(/\+/g, ' '),
+  )?.toLowerCase(),
   chain: decode(params.chain)?.toLowerCase(),
   tokenAddress: decode(params.tokenAddress),
   notification_type: decode(params.notification_type),
