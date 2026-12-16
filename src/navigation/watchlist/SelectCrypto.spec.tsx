@@ -1,23 +1,12 @@
 import React from 'react';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import SelectCrypto from './SelectCrypto';
-import {buildCoinCatalog} from '../../store/watchlist/coins';
+import {getCoinCatalog} from '../../store/watchlist/coin-registry';
+import {tokenManager} from '../../managers/TokenManager';
 import {fetchAssetMetadata} from '../../store/watchlist/asset-metadata';
 import {addCoinFromUi, openPriceAlert} from './watchlistUi.effects';
 
-const mockCoin = {
-  id: 'coin:btc',
-  displayKey: 'coin:btc',
-  name: 'Bitcoin',
-  symbol: 'BTC',
-  image: {builtin: 'btc'},
-  selector: {coin: 'btc'},
-};
-const mockDefaultCatalog = buildCoinCatalog([], {
-  tokenOptionsByAddress: {},
-  tokenDataByAddress: {},
-});
-let mockCatalog: any = {...mockDefaultCatalog, coins: [mockCoin]};
+const mockCoin = {id: 'coin:btc', selector: {coin: 'btc'}};
 let mockItems: any[] = [];
 const mockNavigation = {goBack: jest.fn(), setOptions: jest.fn()};
 const mockDispatch = jest.fn((action: any) =>
@@ -36,9 +25,12 @@ jest.mock('../../utils/hooks', () => ({
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({t: (text: string) => text}),
 }));
-jest.mock('../../store/watchlist/coin-registry', () => ({
-  getCoinCatalog: () => mockCatalog,
-  subscribeCoinCatalog: () => () => {},
+jest.mock('../../constants/SupportedCurrencyOptions', () => ({
+  ...jest.requireActual('../../constants/SupportedCurrencyOptions'),
+  SupportedCurrencyOptions: [
+    {currencyName: 'Ethereum', currencyAbbreviation: 'eth', chain: 'eth'},
+    {currencyName: 'Bitcoin', currencyAbbreviation: 'btc', chain: 'btc'},
+  ],
 }));
 jest.mock('../../store/watchlist/asset-metadata', () => ({
   ...jest.requireActual('../../store/watchlist/asset-metadata'),
@@ -79,7 +71,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(fetchAssetMetadata).mockResolvedValue(undefined);
   mockItems = [];
-  mockCatalog = {...mockDefaultCatalog, coins: [mockCoin]};
+  tokenManager.clear();
 });
 afterEach(() => {
   jest.clearAllTimers();
@@ -130,15 +122,6 @@ it('shows No Results for an unmatched search and restores browse when cleared', 
 });
 
 it('requests the full metadata on open and applies it to the loaded catalog', async () => {
-  const eth = {
-    ...mockCoin,
-    id: 'coin:eth',
-    displayKey: 'coin:eth',
-    name: 'Ethereum',
-    symbol: 'ETH',
-    selector: {coin: 'eth'},
-  };
-  mockCatalog.coins = [eth, mockCoin];
   jest.mocked(fetchAssetMetadata).mockResolvedValue({
     'native:btc': {marketCapUsd: 200, isStableCoin: false},
     'native:eth': {marketCapUsd: 100, isStableCoin: false},
@@ -157,8 +140,8 @@ it('requests the full metadata on open and applies it to the loaded catalog', as
   expect(fetchAssetMetadata).toHaveBeenCalledWith('all');
 });
 
-it('dims all distinct search entries for one ticker and refuses picking them', () => {
-  mockCatalog = buildCoinCatalog([], {
+it('dims only the watched contract and lets the other token with the same ticker be selected', () => {
+  tokenManager.setTokenOptions({
     tokenDataByAddress: {},
     tokenOptionsByAddress: {
       '0xa_e': {
@@ -177,18 +160,28 @@ it('dims all distinct search entries for one ticker and refuses picking them', (
       },
     },
   });
-  mockItems = [mockCatalog.fromSelector({chain: 'eth', tokenAddress: '0xa'})];
+  mockItems = [
+    getCoinCatalog().fromSelector({chain: 'eth', tokenAddress: '0xa'}),
+  ];
   const view = render(<SelectCrypto />);
   expect(view.queryByText('On Watchlist')).toBeNull();
   expect(view.queryByText('First')).toBeNull();
   fireEvent.changeText(view.getByTestId('search'), 'same');
-  expect(view.getAllByText('On Watchlist')).toHaveLength(2);
+  expect(view.getAllByText('On Watchlist')).toHaveLength(1);
   const buttons = view
     .getAllByRole('button')
     .filter(button => button.props.accessibilityState?.disabled);
-  expect(buttons).toHaveLength(2);
+  expect(buttons).toHaveLength(1);
   for (const button of buttons) fireEvent.press(button);
   expect(addCoinFromUi).not.toHaveBeenCalled();
+  fireEvent.press(view.getByText('Second'));
+  expect(addCoinFromUi).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: 'token:matic:0xb',
+      selector: {chain: 'matic', tokenAddress: '0xb'},
+    }),
+    'GlobalSelect',
+  );
   const list = view.UNSAFE_getByType(require('react-native').FlatList);
   expect(
     new Set(list.props.data.map((entry: any) => list.props.keyExtractor(entry)))
@@ -197,7 +190,7 @@ it('dims all distinct search entries for one ticker and refuses picking them', (
 });
 
 it('dims a renamed token through its exact contract even when the stored ticker differs', () => {
-  mockCatalog = buildCoinCatalog([], {
+  tokenManager.setTokenOptions({
     tokenDataByAddress: {},
     tokenOptionsByAddress: {
       '0xa_e': {name: 'Renamed', symbol: 'NEW', address: '0xa', decimals: 18},
@@ -221,4 +214,46 @@ it('dims a renamed token through its exact contract even when the stored ticker 
       .getAllByRole('button')
       .some(button => button.props.accessibilityState?.disabled),
   ).toBe(true);
+});
+
+it('rebuilds the picker and marks an equivalent market watched when metadata arrives after the token list', async () => {
+  tokenManager.setTokenOptions({
+    tokenDataByAddress: {},
+    tokenOptionsByAddress: {
+      '0xa_e': {
+        name: 'Main Coin',
+        symbol: 'COIN',
+        address: '0xa',
+        decimals: 18,
+      },
+      '0xb_m': {
+        name: 'Coin on Polygon',
+        symbol: 'COIN.M',
+        address: '0xb',
+        decimals: 18,
+      },
+    },
+  });
+  mockItems = [
+    getCoinCatalog().fromSelector({chain: 'matic', tokenAddress: '0xb'}),
+  ];
+  const market = {
+    marketId: 'one-market',
+    marketCapUsd: 123,
+    isStableCoin: false,
+  };
+  jest.mocked(fetchAssetMetadata).mockResolvedValue({
+    'token:eth:0xa': market,
+    'token:matic:0xb': market,
+  });
+  const view = render(<SelectCrypto />);
+  expect(view.getByText('Main Coin')).toBeTruthy();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(view.queryByText('Main Coin')).toBeNull();
+  fireEvent.changeText(view.getByTestId('search'), 'coin.m');
+  expect(view.getByText('Main Coin')).toBeTruthy();
+  expect(view.getByText('On Watchlist')).toBeTruthy();
+  expect(view.queryByText('Coin on Polygon')).toBeNull();
 });

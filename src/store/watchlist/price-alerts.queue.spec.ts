@@ -10,12 +10,24 @@ import type {
 } from '../../api/price-alerts/price-alerts.types';
 import type {WatchlistState} from './watchlist.models';
 
-const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
-  tokenOptionsByAddress: {},
-  tokenDataByAddress: {},
-});
-const btc = catalog.byId.get('coin:btc')!;
-const usdc = catalog.byId.get('coin:usdc')!;
+const usdCoinMarket = {
+  marketId: 'usd-coin',
+  marketCapUsd: 1,
+  isStableCoin: true,
+};
+const catalog = buildCoinCatalog(
+  SupportedCurrencyOptions,
+  {
+    tokenOptionsByAddress: {},
+    tokenDataByAddress: {},
+  },
+  {
+    'token:eth:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': usdCoinMarket,
+    'token:matic:0x3c499c542cef5e3811e1192ce70d8cc03d5c3359': usdCoinMarket,
+  },
+);
+const btc = catalog.fromSelector({coin: 'btc'})!;
+const usdc = catalog.fromSelector({coin: 'usdc'})!;
 const device = 'da85e543-cfc3-4abe-a118-06c389bcca37';
 const otherDevice = '3473d5ee-b69f-45c8-905c-b33397b3958e';
 const tick = async () => {
@@ -45,7 +57,9 @@ const alert = (
 
 const harness = () => {
   let state: WatchlistState = {
-    items: DEFAULT_WATCHLIST.map(symbol => catalog.byId.get(`coin:${symbol}`)!),
+    items: DEFAULT_WATCHLIST.map(
+      symbol => catalog.fromSelector({coin: symbol})!,
+    ),
     contexts: {},
     order: 0,
     priceAlertsEnabled: true,
@@ -512,7 +526,7 @@ describe('watchlist rules and price-alert queue', () => {
     expect(h.state.items.at(-1)?.name).toBe('New Coin');
   });
 
-  it('removes duplicate selectors without clearing that pending removal on editing the kept one', async () => {
+  it('keeps a failed removal tied to its own selector when editing an equivalent market', async () => {
     const h = harness();
     h.register();
     const polygon = {
@@ -526,7 +540,9 @@ describe('watchlist rules and price-alert queue', () => {
     expect(selectorKey(h.context.alerts[usdc.id].alert)).toBe(
       selectorKey(usdc.selector),
     );
-    h.api.remove.mockRejectedValueOnce(new Error('offline'));
+    h.api.remove.mockRejectedValue(new Error('offline'));
+    h.queue.remove(catalog.fromSelector(polygon)!);
+    await tick();
     await h.queue.save(usdc, 20);
     expect(h.context.pendingRemovals[selectorKey(polygon)]).toBeDefined();
   });
@@ -761,15 +777,19 @@ const lateTokenCatalog = (polygonLoaded: boolean) =>
     },
   });
 
-describe('repair 2.1: selector and whole-coin removals', () => {
-  it('retries a failed duplicate DELETE without removing the kept alert', async () => {
+describe('exact contract removals', () => {
+  it('retries a failed exact DELETE without removing another alert on the same market', async () => {
     const h = harness();
     h.register();
     h.queue.add(usdc);
     h.held.set(selectorKey(usdc.selector), alert(usdc.selector));
     h.held.set(selectorKey(polygonUsdc), alert(polygonUsdc));
     await h.queue.sync();
-    h.api.remove.mockRejectedValueOnce(new Error('offline'));
+    h.api.remove
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'));
+    h.queue.remove(catalog.fromSelector(polygonUsdc)!);
+    await tick();
     h.advance();
     await h.queue.sync();
     expect(h.context.alerts[usdc.id]?.alert).toEqual(alert(usdc.selector));
@@ -782,7 +802,7 @@ describe('repair 2.1: selector and whole-coin removals', () => {
     expect(h.context.alerts[usdc.id]?.alert).toEqual(alert(usdc.selector));
   });
 
-  it('retains whole-coin removal reach after a list retires its intent and token details arrive late', async () => {
+  it('keeps a removal scoped to its contract after a restart when another same-ticker contract arrives late', async () => {
     const h = harness();
     h.register();
     const early = lateTokenCatalog(false);
@@ -803,19 +823,22 @@ describe('repair 2.1: selector and whole-coin removals', () => {
     h.advance();
     await h.queue.sync();
     expect(h.context.intents[token.id]).toBeUndefined();
-    // Rehydrate before details arrive: removal reach must be persisted.
+    // Rehydrate while the original removal is still pending.
     const restored = harness();
     restored.state = JSON.parse(JSON.stringify(h.state));
     restored.setCatalog(lateTokenCatalog(true));
     restored.queue.catalogChanged();
     expect(restored.state.items.some(item => item.id === token.id)).toBe(false);
     expect(restored.context.alerts[token.id]).toBeUndefined();
-    expect(
-      restored.context.pendingRemovals['token:matic:0xlate'],
-    ).toBeDefined();
+    expect(Object.keys(restored.context.pendingRemovals)).toEqual([
+      'token:eth:0xlate',
+    ]);
+    expect(restored.context.alerts['token:matic:0xlate'].alert).toEqual(
+      alert({chain: 'matic', tokenAddress: '0xlate'}),
+    );
   });
 
-  it('a newer Save ends older whole-coin reach but retains another selector through sync and restart', async () => {
+  it('saving a new contract retains the old contract’s pending removal through sync and restart', async () => {
     const h = harness();
     h.register();
     h.held.set(selectorKey(polygonUsdc), alert(polygonUsdc));
@@ -859,7 +882,7 @@ describe('repair 2.1: selector and whole-coin removals', () => {
     expect(restored.context.alerts[usdc.id]?.alert.thresholdPct).toBe(20);
   });
 
-  it('migrates an unmarked saved removal without a remove intent as selector-only', async () => {
+  it('retries an old unmarked removal only for its exact contract', async () => {
     const h = harness();
     h.register();
     h.queue.add(usdc);
@@ -974,7 +997,7 @@ it('a Save waiting outside the queue keeps its original order and yields to a ne
   expect(h.state.items.some(item => item.id === btc.id)).toBe(false);
 });
 
-it('keeps a restored Polygon USDC selector for editing and whole-coin removal', async () => {
+it('keeps a restored Polygon USDC selector for editing and removal', async () => {
   const h = harness();
   h.register();
   h.held.set(selectorKey(polygonUsdc), alert(polygonUsdc));
@@ -1011,7 +1034,7 @@ it('keeps an existing Ethereum WETH alert instead of switching to its new defaul
   h.setCatalog(loaded);
   h.held.set(selectorKey(ethereum), alert(ethereum));
   await h.queue.sync();
-  const weth = loaded.byId.get('coin:weth')!;
+  const weth = loaded.fromSelector(ethereum)!;
   await h.queue.save(weth, 15);
   await h.queue.turnOff(weth);
   expect(selectorKey(h.api.save.mock.calls.at(-1)![0])).toBe(
@@ -1027,38 +1050,55 @@ const tickerPolygon = {chain: 'matic', tokenAddress: '0xtickerpolygon'};
 const tickerCatalog = (
   change: 'separate' | 'logo' | 'name' | 'merge' | 'rename' = 'separate',
 ) =>
-  buildCoinCatalog(SupportedCurrencyOptions, {
-    tokenDataByAddress: {},
-    tokenOptionsByAddress: {
-      '0xtickereth_e': {
-        name: 'First Token',
-        symbol: change === 'rename' ? 'NEW' : 'TICK',
-        address: tickerEth.tokenAddress,
-        decimals: 18,
-        logoURI: 'first.png',
-      },
-      '0xtickerpolygon_m': {
-        name:
-          change === 'name'
-            ? 'Renamed Token'
-            : change === 'merge'
-            ? 'First Token'
-            : 'Second Token',
-        symbol: 'TICK',
-        address: tickerPolygon.tokenAddress,
-        decimals: 18,
-        logoURI:
-          change === 'merge'
-            ? 'first.png'
-            : change === 'logo'
-            ? 'new.png'
-            : 'second.png',
+  buildCoinCatalog(
+    SupportedCurrencyOptions,
+    {
+      tokenDataByAddress: {},
+      tokenOptionsByAddress: {
+        '0xtickereth_e': {
+          name: 'First Token',
+          symbol: change === 'rename' ? 'NEW' : 'TICK',
+          address: tickerEth.tokenAddress,
+          decimals: 18,
+          logoURI: 'first.png',
+        },
+        '0xtickerpolygon_m': {
+          name:
+            change === 'name'
+              ? 'Renamed Token'
+              : change === 'merge'
+              ? 'First Token'
+              : 'Second Token',
+          symbol: 'TICK',
+          address: tickerPolygon.tokenAddress,
+          decimals: 18,
+          logoURI:
+            change === 'merge'
+              ? 'first.png'
+              : change === 'logo'
+              ? 'new.png'
+              : 'second.png',
+        },
       },
     },
-  });
+    change === 'merge'
+      ? {
+          [selectorKey(tickerEth)]: {
+            marketId: 'same-market',
+            marketCapUsd: 1,
+            isStableCoin: false,
+          },
+          [selectorKey(tickerPolygon)]: {
+            marketId: 'same-market',
+            marketCapUsd: 1,
+            isStableCoin: false,
+          },
+        }
+      : undefined,
+  );
 
-describe('permanent ticker rows', () => {
-  it('refuses a different token with the same ticker and stores no search key or assets', () => {
+describe('permanent contract rows', () => {
+  it('allows a different token with the same ticker and stores no search key or assets', () => {
     const h = harness(),
       c = tickerCatalog();
     h.setCatalog(c);
@@ -1067,9 +1107,10 @@ describe('permanent ticker rows', () => {
     ).toBe(true);
     expect(
       h.queue.add(c.match({currencyAbbreviation: 'tick', ...tickerPolygon})!),
-    ).toBe(false);
+    ).toBe(true);
+    expect(h.state.items.at(-2)?.id).toBe(selectorKey(tickerEth));
     const row = h.state.items.at(-1)!;
-    expect(row.id).toBe('coin:tick');
+    expect(row.id).toBe(selectorKey(tickerPolygon));
     expect(row).not.toHaveProperty('assets');
     expect(row).not.toHaveProperty('displayKey');
   });
@@ -1134,7 +1175,7 @@ describe('permanent ticker rows', () => {
       saveGate.resolve(alert(tickerPolygon, 20));
       offGate.resolve({disabled: true});
       await work;
-      expect(h.state.items.at(-1)?.id).toBe('coin:tick');
+      expect(h.state.items.at(-1)?.id).toBe(selectorKey(tickerPolygon));
       expect(h.state.items.at(-1)?.selector).toEqual(tickerPolygon);
       expect(h.context.pendingRemovals).toEqual({});
       expect(h.context.alerts[row.id]?.alert).toEqual(
@@ -1142,13 +1183,13 @@ describe('permanent ticker rows', () => {
       );
     },
   );
-  it('step 1: skips a returned exact selector with a pending removal', async () => {
+  it('skips a returned exact selector with a pending removal', async () => {
     const h = harness();
     h.setCatalog(tickerCatalog());
     h.register();
     await h.queue.sync();
     h.context.pendingRemovals[selectorKey(tickerPolygon)] = {
-      itemId: 'coin:tick',
+      itemId: selectorKey(tickerPolygon),
       selector: tickerPolygon,
       order: 1,
       scope: 'selector',
@@ -1157,33 +1198,35 @@ describe('permanent ticker rows', () => {
     h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
     h.advance();
     await h.queue.sync();
-    expect(h.context.alerts['coin:tick']).toBeUndefined();
-    expect(h.state.items.some(row => row.id === 'coin:tick')).toBe(false);
+    expect(h.context.alerts[selectorKey(tickerPolygon)]).toBeUndefined();
+    expect(
+      h.state.items.some(row => row.id === selectorKey(tickerPolygon)),
+    ).toBe(false);
   });
-  it('step 2: a context-recorded selector keeps its row despite a changed ticker and a different chosen selector', async () => {
+  it('retains each alert when the provider starts grouping two previously independent contracts', async () => {
     const h = harness();
     h.setCatalog(tickerCatalog());
     h.register();
-    h.held.set(selectorKey(tickerEth), alert(tickerEth));
+    for (const selector of [tickerEth, tickerPolygon])
+      h.held.set(selectorKey(selector), alert(selector));
     await h.queue.sync();
-    h.state = {
-      ...h.state,
-      items: h.state.items.map(row =>
-        row.id === 'coin:tick' ? {...row, selector: tickerPolygon} : row,
-      ),
-    };
-    h.setCatalog(tickerCatalog('rename'));
+    h.setCatalog(tickerCatalog('merge'));
+    h.queue.catalogChanged();
     h.advance();
     await h.queue.sync();
-    expect(Object.keys(h.context.alerts)).toEqual(['coin:tick']);
-    expect(h.state.items.at(-1)).toMatchObject({
-      id: 'coin:tick',
-      symbol: 'TICK',
-      selector: tickerEth,
-    });
-    expect(h.state.items.some(row => row.id === 'coin:new')).toBe(false);
+    for (const selector of [tickerEth, tickerPolygon]) {
+      expect(h.context.alerts[selectorKey(selector)].alert).toEqual(
+        alert(selector),
+      );
+      expect(
+        h.state.items.find(row => row.id === selectorKey(selector))?.selector,
+      ).toEqual(selector);
+    }
+    expect(h.api.remove).not.toHaveBeenCalled();
+    expect(h.context.pendingRemovals).toEqual({});
   });
-  it('step 3: an exact chosen selector wins over the ticker currently in the lists', async () => {
+
+  it('an exact chosen selector wins over the ticker currently in the lists', async () => {
     const h = harness(),
       c = tickerCatalog();
     h.setCatalog(c);
@@ -1192,10 +1235,10 @@ describe('permanent ticker rows', () => {
     h.setCatalog(tickerCatalog('rename'));
     h.held.set(selectorKey(tickerEth), alert(tickerEth));
     await h.queue.sync();
-    expect(Object.keys(h.context.alerts)).toEqual(['coin:tick']);
+    expect(Object.keys(h.context.alerts)).toEqual([selectorKey(tickerEth)]);
     expect(h.state.items).toHaveLength(9);
   });
-  it('step 4: an unknown selector joins the existing ticker row, and the kept alert supplies its display', async () => {
+  it('an alert on a new contract does not replace an existing same-ticker row', async () => {
     const h = harness(),
       c = tickerCatalog();
     h.setCatalog(c);
@@ -1203,29 +1246,32 @@ describe('permanent ticker rows', () => {
     h.register();
     h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
     await h.queue.sync();
-    expect(h.state.items).toHaveLength(9);
+    expect(h.state.items).toHaveLength(10);
+    expect(h.state.items.at(-2)?.selector).toEqual(tickerEth);
     expect(h.state.items.at(-1)).toMatchObject({
-      id: 'coin:tick',
+      id: selectorKey(tickerPolygon),
       symbol: 'TICK',
       name: 'Second Token',
       image: {uri: 'second.png'},
       selector: tickerPolygon,
     });
   });
-  it('step 5: an unknown ticker adds one row for the exact returned token', async () => {
+  it('an unknown ticker adds one row for the exact returned token', async () => {
     const h = harness();
     h.setCatalog(tickerCatalog());
     h.register();
     h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
     await h.queue.sync();
     expect(h.state.items.at(-1)).toMatchObject({
-      id: 'coin:tick',
+      id: selectorKey(tickerPolygon),
       name: 'Second Token',
       selector: tickerPolygon,
     });
-    expect(h.context.alerts['coin:tick']?.alert).toEqual(alert(tickerPolygon));
+    expect(h.context.alerts[selectorKey(tickerPolygon)]?.alert).toEqual(
+      alert(tickerPolygon),
+    );
   });
-  it('step 6: an unknown selector waits for token details without treating them as a fresh backend answer', async () => {
+  it('an unknown selector waits for token details without treating them as a fresh backend answer', async () => {
     const h = harness();
     h.register();
     h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
@@ -1235,45 +1281,35 @@ describe('permanent ticker rows', () => {
     h.context.unknownSelectors[selectorKey(tickerPolygon)] = true;
     h.setCatalog(tickerCatalog());
     h.queue.catalogChanged();
-    expect(h.context.alerts['coin:tick']?.alert).toEqual(alert(tickerPolygon));
+    expect(h.context.alerts[selectorKey(tickerPolygon)]?.alert).toEqual(
+      alert(tickerPolygon),
+    );
     expect(h.context.unresolved).toEqual([]);
     expect(h.context.registrationUnknown).toBe(true);
     expect(h.context.unknownSelectors[selectorKey(tickerPolygon)]).toBe(true);
   });
-  it('keeps a recorded duplicate first, then the chosen selector, then the first backend alert', async () => {
-    for (const preference of ['recorded', 'chosen', 'first']) {
-      const h = harness(),
-        c = tickerCatalog();
-      h.setCatalog(c);
-      h.register();
-      if (preference !== 'first') h.queue.add(c.fromSelector(tickerPolygon)!);
-      if (preference === 'recorded') {
-        h.held.set(selectorKey(tickerEth), alert(tickerEth));
-        await h.queue.sync();
-        h.state = {
-          ...h.state,
-          items: h.state.items.map(row =>
-            row.id === 'coin:tick' ? {...row, selector: tickerPolygon} : row,
-          ),
-        };
-      }
-      h.held.set(selectorKey(tickerEth), alert(tickerEth));
-      h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
-      h.advance();
-      await h.queue.sync();
-      const kept = preference === 'chosen' ? tickerPolygon : tickerEth;
-      expect(selectorKey(h.context.alerts['coin:tick'].alert)).toBe(
-        selectorKey(kept),
-      );
-      expect(Object.values(h.context.pendingRemovals)).toEqual([
-        expect.objectContaining({
-          scope: 'selector',
-          itemId: 'coin:tick',
-          selector: alert(preference === 'chosen' ? tickerEth : tickerPolygon),
-        }),
-      ]);
-    }
+  it('saves and edits two same-ticker alerts independently, then removes only the requested one', async () => {
+    const h = harness(),
+      c = tickerCatalog();
+    h.setCatalog(c);
+    const a = c.fromSelector(tickerEth)!,
+      b = c.fromSelector(tickerPolygon)!;
+    await h.queue.save(a, 5);
+    await h.queue.save(b, 10);
+    await h.queue.save(b, 20);
+    await h.queue.sync();
+    expect(h.context.alerts[a.id].alert.thresholdPct).toBe(5);
+    expect(h.context.alerts[b.id].alert.thresholdPct).toBe(20);
+    expect(h.context.pendingRemovals).toEqual({});
+    h.queue.remove(b);
+    await tick();
+    expect([...h.held.keys()]).toEqual([a.id]);
+    expect(h.context.alerts[a.id].alert.thresholdPct).toBe(5);
+    expect(h.api.remove).toHaveBeenCalledTimes(1);
+    await h.queue.turnOff(a);
+    expect(h.held.size).toBe(0);
   });
+
   it('keeps identity A’s recorded Ethereum alert through B’s chosen Polygon selector, ticker rename, and an in-flight list followed by Turn Off', async () => {
     const h = harness();
     h.setCatalog(tickerCatalog());
@@ -1287,8 +1323,8 @@ describe('permanent ticker rows', () => {
     h.held.clear();
     h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
     await h.queue.sync();
-    const row = h.state.items.at(-1)!;
-    expect(row.selector).toEqual(tickerPolygon);
+    const row = h.state.items.find(item => item.id === selectorKey(tickerEth))!;
+    expect(h.state.items.at(-1)?.selector).toEqual(tickerPolygon);
     h.setCatalog(tickerCatalog('rename'));
     h.queue.catalogChanged();
     h.env = identityA;
@@ -1308,52 +1344,39 @@ describe('permanent ticker rows', () => {
     await off;
     expect(h.held.size).toBe(0);
     expect(h.context.alerts).toEqual({});
-    expect(h.state.items.filter(item => item.id === 'coin:tick')).toHaveLength(
-      1,
-    );
-    expect(h.state.items.some(item => item.id === 'coin:new')).toBe(false);
-    expect(h.state.contexts['identity-B'].alerts['coin:tick']?.alert).toEqual(
-      alert(tickerPolygon),
-    );
+    expect(
+      h.state.items.filter(item => item.id === selectorKey(tickerEth)),
+    ).toHaveLength(1);
+    expect(
+      h.state.items.find(item => item.id === selectorKey(tickerEth))?.selector,
+    ).toEqual(tickerEth);
+    expect(
+      h.state.contexts['identity-B'].alerts[selectorKey(tickerPolygon)]?.alert,
+    ).toEqual(alert(tickerPolygon));
   });
 });
 
-it('keeps a queued Save selector and updates the shared row display to that context’s confirmed asset', async () => {
+it('keeps a queued Save on its exact contract when market metadata changes while waiting for permission', async () => {
   const h = harness(),
     c = tickerCatalog();
   h.setCatalog(c);
   h.register();
-  h.held.set(selectorKey(tickerEth), alert(tickerEth));
-  await h.queue.sync();
-  h.state = {
-    ...h.state,
-    items: h.state.items.map(row =>
-      row.id === 'coin:tick'
-        ? {
-            ...row,
-            selector: tickerPolygon,
-            name: 'Second Token',
-            image: {uri: 'second.png'},
-          }
-        : row,
-    ),
-  };
-  const row = h.state.items.at(-1)!;
+  const row = c.fromSelector(tickerEth)!;
+  h.queue.add(row);
   h.env = {...h.env, pushEnabled: undefined};
   const saving = h.queue.save(row, 20);
   await tick();
-  h.setCatalog(tickerCatalog('rename'));
+  h.setCatalog(tickerCatalog('merge'));
   h.queue.catalogChanged();
   h.env = {...h.env, pushEnabled: true};
   h.queue.permissionChanged();
   await saving;
   expect(h.api.save.mock.calls.at(-1)![0]).toEqual(tickerEth);
   expect(h.state.items.at(-1)).toMatchObject({
-    id: 'coin:tick',
+    id: selectorKey(tickerEth),
     symbol: 'TICK',
     selector: tickerEth,
     name: 'First Token',
-    image: {uri: 'first.png'},
   });
 });
 
@@ -1369,12 +1392,14 @@ it('does not remove a recorded selector when a waiting response contains that ex
   h.context.unknownSelectors[selectorKey(tickerPolygon)] = true;
   h.queue.catalogChanged();
   expect(h.context.pendingRemovals).toEqual({});
-  expect(h.context.alerts['coin:tick']?.alert).toEqual(alert(tickerPolygon));
+  expect(h.context.alerts[selectorKey(tickerPolygon)]?.alert).toEqual(
+    alert(tickerPolygon),
+  );
   expect(h.context.registrationUnknown).toBe(true);
   expect(h.context.unknownSelectors[selectorKey(tickerPolygon)]).toBe(true);
 });
 
-it('keeps a chosen contract’s renamed ticker under the original row and refuses adding that contract again', async () => {
+it('updates a renamed ticker without changing the row identity or allowing a duplicate', async () => {
   const h = harness();
   h.setCatalog(tickerCatalog());
   h.register();
@@ -1385,8 +1410,8 @@ it('keeps a chosen contract’s renamed ticker under the original row and refuse
   h.setCatalog(renamed);
   h.queue.catalogChanged();
   expect(h.state.items.at(-1)).toMatchObject({
-    id: 'coin:tick',
-    symbol: 'TICK',
+    id: selectorKey(tickerEth),
+    symbol: 'NEW',
     selector: tickerEth,
   });
   expect(h.state.contexts).toEqual(before.contexts);
@@ -1395,4 +1420,87 @@ it('keeps a chosen contract’s renamed ticker under the original row and refuse
     h.queue.add(renamed.match({currencyAbbreviation: 'new', ...tickerEth})!),
   ).toBe(false);
   expect(h.state.items).toHaveLength(before.items.length);
+});
+
+describe('market membership and contract identity', () => {
+  it('keeps an existing non-representative contract for edits, removal and restoring after restart', async () => {
+    const h = harness(),
+      merged = tickerCatalog('merge');
+    h.setCatalog(merged);
+    const a = merged.fromSelector(tickerEth)!,
+      b = merged.fromSelector(tickerPolygon)!;
+    expect(h.queue.add(b)).toBe(true);
+    expect(h.queue.add(a)).toBe(false);
+    await h.queue.save(a, 5);
+    expect(h.api.save).toHaveBeenLastCalledWith(tickerPolygon, 5, 'USD');
+    const restored = harness();
+    restored.setCatalog(merged);
+    restored.state = JSON.parse(JSON.stringify(h.state));
+    restored.register();
+    restored.held.set(b.id, alert(tickerPolygon, 5));
+    await restored.queue.sync();
+    await restored.queue.save(a, 15);
+    expect(restored.api.save).toHaveBeenLastCalledWith(
+      tickerPolygon,
+      15,
+      'USD',
+    );
+    expect(restored.state.items.filter(item => item.symbol === 'TICK')).toEqual(
+      [b],
+    );
+    restored.queue.remove(a);
+    await tick();
+    expect(restored.held.size).toBe(0);
+    expect(restored.api.remove.mock.calls[0][0]).toMatchObject(tickerPolygon);
+  });
+
+  it('coalesces late matches in place, keeps the alerted contract and allows a later market split', async () => {
+    const h = harness(),
+      separate = tickerCatalog();
+    h.setCatalog(separate);
+    const a = separate.fromSelector(tickerEth)!,
+      b = separate.fromSelector(tickerPolygon)!;
+    h.queue.add(a);
+    await h.queue.save(b, 10);
+    h.queue.reorder(a.id, 1);
+    h.setCatalog(tickerCatalog('merge'));
+    h.queue.catalogChanged();
+    expect(h.state.items).toHaveLength(9);
+    expect(h.state.items[1].id).toBe(b.id);
+    expect(h.context.alerts[b.id]?.alert).toEqual(alert(tickerPolygon));
+    expect(h.queue.add(a)).toBe(false);
+    h.setCatalog(separate);
+    h.queue.catalogChanged();
+    expect(h.queue.add(a)).toBe(true);
+    expect(h.api.remove).not.toHaveBeenCalled();
+    expect(h.api.save).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('coalesces two equivalent rows once only one saved alert needs to remain visible', async () => {
+  const h = harness(),
+    merged = tickerCatalog('merge');
+  h.register();
+  h.setCatalog(merged);
+  h.held.set(selectorKey(tickerEth), alert(tickerEth));
+  h.held.set(selectorKey(tickerPolygon), alert(tickerPolygon));
+  await h.queue.sync();
+  expect(h.state.items).toHaveLength(10);
+  await h.queue.turnOff(merged.fromSelector(tickerEth)!);
+  expect(h.state.items).toHaveLength(9);
+  expect(h.state.items.at(-1)?.selector).toEqual(tickerPolygon);
+  expect([...h.held.keys()]).toEqual([selectorKey(tickerPolygon)]);
+});
+
+it('cannot create two rules for a single market from overlapping saves', async () => {
+  const h = harness(),
+    merged = tickerCatalog('merge');
+  h.setCatalog(merged);
+  const first = h.queue.save(merged.fromSelector(tickerPolygon)!, 5);
+  const next = h.queue.save(merged.fromSelector(tickerEth)!, 15);
+  await Promise.all([first, next]);
+  expect(h.state.items).toHaveLength(9);
+  expect([...h.held.keys()]).toEqual([selectorKey(tickerPolygon)]);
+  expect(h.held.get(selectorKey(tickerPolygon))?.thresholdPct).toEqual(15);
+  expect(h.api.remove).not.toHaveBeenCalled();
 });

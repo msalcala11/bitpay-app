@@ -23,7 +23,7 @@ export interface PendingRemoval {
   itemId: string;
   selector: PriceAlertSelector;
   order: number;
-  // Older persisted removals are migrated from their surviving remove intent.
+  // Only ticker-based versions wrote a scope. New removals always target one selector.
   scope?: 'coin' | 'selector';
 }
 

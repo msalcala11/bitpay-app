@@ -260,15 +260,101 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
   expect(api.remove).not.toHaveBeenCalled();
   expect(api.register).not.toHaveBeenCalled();
   expect(current.items.at(-1)).toMatchObject({
-    id: 'coin:rest',
+    id: selectorKey(selector),
     selector,
     name: 'Restored Token',
   });
-  expect(current.contexts[identity.pub].alerts['coin:rest'].alert).toEqual(
-    alert,
-  );
+  expect(
+    current.contexts[identity.pub].alerts[selectorKey(selector)].alert,
+  ).toEqual(alert);
   expect(current.contexts[identity.pub].registration).toEqual(registration);
   expect(store.getState().APP.identity).toEqual(identity);
   persistor!.pause();
   await persistor!.flush();
+});
+
+it('upgrades ticker IDs without losing order, distinct contracts, alerts or offline work', () => {
+  const a = {chain: 'eth', tokenAddress: '0xAbC'};
+  const b = {chain: 'sol', tokenAddress: 'MintAbC'};
+  const pending = {chain: 'matic', tokenAddress: '0xAaA'};
+  const item = {
+    id: 'coin:uni',
+    name: 'Original',
+    symbol: 'UNI',
+    image: {uri: ''},
+    selector: a,
+  };
+  const context = (selector: typeof a) => ({
+    ...emptyAlertContext(),
+    alerts: {
+      [item.id]: {
+        alert: {
+          ...selector,
+          assetKey: selectorKey(selector),
+          thresholdPct: 10 as const,
+          code: 'USD',
+        },
+      },
+    },
+    intents: {[item.id]: {kind: 'save' as const, order: 6}},
+  });
+  const state: WatchlistState = {
+    ...old(),
+    items: [item, btc],
+    defaultOrderSet: true,
+    contexts: {
+      first: {
+        ...context(a),
+        pendingRemovals: {
+          [selectorKey(pending)]: {
+            selector: pending,
+            itemId: 'coin:old',
+            order: 3,
+            scope: 'coin',
+          },
+        },
+      },
+      second: context(b),
+    },
+  };
+  const restored = resetLegacyWatchlistState(state);
+  expect(restored.items.map(i => i.id)).toEqual([selectorKey(a), btc.id]);
+  expect(restored.items[0].selector).toEqual(a);
+  expect(restored.order).toBe(24);
+  expect(restored.defaultOrderSet).toBe(true);
+  for (const [key, selector] of [
+    ['first', a],
+    ['second', b],
+  ] as const) {
+    const current = restored.contexts[key];
+    expect(Object.keys(current.alerts)).toEqual([selectorKey(selector)]);
+    expect(current.alerts[selectorKey(selector)].alert).toEqual(
+      state.contexts[key].alerts[item.id].alert,
+    );
+    expect(current.intents[selectorKey(selector)]).toEqual({
+      kind: 'save',
+      order: 6,
+    });
+  }
+  expect(
+    restored.contexts.first.pendingRemovals[selectorKey(pending)],
+  ).toMatchObject({itemId: selectorKey(pending), selector: pending});
+  expect(state.items[0].id).toBe('coin:uni');
+  expect(resetLegacyWatchlistState(restored)).toBe(restored);
+});
+
+it('does not replay a legacy ticker-based duplicate cleanup against an unrelated contract', () => {
+  const state = old();
+  const selector = {chain: 'eth', tokenAddress: '0xabc'};
+  const key = selectorKey(selector);
+  state.contexts.identity.pendingRemovals[key] = {
+    selector,
+    itemId: 'coin:uni',
+    order: 4,
+    scope: 'selector',
+  };
+  expect(
+    resetLegacyWatchlistState(state).contexts.identity.pendingRemovals,
+  ).toEqual({});
+  expect(state.contexts.identity.pendingRemovals[key]).toBeDefined();
 });

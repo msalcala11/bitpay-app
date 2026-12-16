@@ -7,6 +7,11 @@ import {getCoinCatalog} from '../../../../store/watchlist/coin-registry';
 import {resolveExchangeRateLink} from '../../../watchlist/exchangeRateLink';
 import {tokenManager} from '../../../../managers/TokenManager';
 
+jest.mock('../../../../store/watchlist/asset-metadata', () => ({
+  ...jest.requireActual('../../../../store/watchlist/asset-metadata'),
+  fetchAssetMetadata: jest.fn().mockResolvedValue(undefined),
+}));
+
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let latestSharedModel:
@@ -486,7 +491,7 @@ describe('useExchangeRateSharedModel', () => {
       tokenManager.clear();
     });
   });
-  it('opens token B’s exact page and chart while its filled star and bell act on token A’s row', async () => {
+  it('opens token B’s exact page, chart and alert without borrowing token A’s star or bell', async () => {
     tokenManager.setTokenOptions({
       tokenDataByAddress: {},
       tokenOptionsByAddress: {
@@ -556,8 +561,8 @@ describe('useExchangeRateSharedModel', () => {
           .map(node => [node.props.accessibilityLabel, node]),
       ).values(),
     ];
-    expect(buttons[0].props.accessibilityState.selected).toBe(true);
-    expect(buttons[1].props.accessibilityState.selected).toBe(true);
+    expect(buttons[0].props.accessibilityState.selected).toBe(false);
+    expect(buttons[1].props.accessibilityState.selected).toBe(false);
     mockDispatch.mockImplementation(action =>
       typeof action === 'function'
         ? action(mockDispatch, () => mockState)
@@ -569,7 +574,8 @@ describe('useExchangeRateSharedModel', () => {
     const opened = mockDispatch.mock.calls.find(
       ([action]) => action?.type === 'WATCHLIST/UPDATE',
     )![0];
-    expect(opened.payload.alertSheet.coin).toEqual(row);
+    expect(opened.payload.alertSheet.coin).toEqual(resolved.coin);
+    expect(opened.payload.alertSheet.isEdit).toBe(false);
     await act(async () => {
       header!.unmount();
       renderer!.unmount();

@@ -1,16 +1,26 @@
 import type {AnyAction} from 'redux';
 import {createTransform} from 'redux-persist';
-import {DEFAULT_WATCHLIST, buildCoinCatalog, watchlistCoin} from './coins';
+import {
+  DEFAULT_WATCHLIST,
+  buildCoinCatalog,
+  watchlistCoin,
+  watchlistId,
+} from './coins';
+import type {PriceAlertSelector} from '../../api/price-alerts/price-alerts.types';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
-import type {WatchlistState} from './watchlist.models';
+import type {
+  AlertContextState,
+  WatchlistCoin,
+  WatchlistState,
+} from './watchlist.models';
 
 const initialCatalog = buildCoinCatalog(SupportedCurrencyOptions, {
   tokenOptionsByAddress: {},
   tokenDataByAddress: {},
 });
 export const initialWatchlistState: WatchlistState = {
-  items: DEFAULT_WATCHLIST.map(symbol =>
-    watchlistCoin(initialCatalog.byId.get(`coin:${symbol}`)!),
+  items: DEFAULT_WATCHLIST.map(
+    symbol => initialCatalog.fromSelector({coin: symbol})!,
   ),
   contexts: {},
   order: 0,
@@ -22,8 +32,19 @@ export const initialWatchlistState: WatchlistState = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// Prototype state has no migration: an old ID anywhere resets this slice.
-// Backend-held alerts will be restored by the ordinary launch list request.
+const validId = (id: unknown): id is string =>
+  typeof id === 'string' && (id.startsWith('coin:') || id.startsWith('token:'));
+const validSelector = (value: unknown): value is PriceAlertSelector =>
+  isRecord(value) &&
+  ('coin' in value
+    ? typeof value.coin === 'string' && !!value.coin
+    : typeof value.chain === 'string' &&
+      !!value.chain &&
+      typeof value.tokenAddress === 'string' &&
+      !!value.tokenAddress);
+
+// Re-key ticker-based rows and each identity's queued work using their stored
+// contracts. This must work before the token catalog or market metadata loads.
 export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
   const saved = isRecord(state) ? state : {};
   const fresh = (): WatchlistState => ({
@@ -40,29 +61,66 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
         : initialWatchlistState.permissionPromptShown,
   });
   if (!Array.isArray(saved.items) || !isRecord(saved.contexts)) return fresh();
-  const ids: unknown[] = [];
+  const rows = new Map<string, string>();
+  const items: WatchlistCoin[] = [];
+  let changed = false;
   for (const item of saved.items) {
-    if (!isRecord(item)) return fresh();
-    ids.push(item.id);
+    if (!isRecord(item) || !validId(item.id) || !validSelector(item.selector))
+      return fresh();
+    const id = watchlistId(item.selector);
+    changed ||= item.id !== id;
+    rows.set(item.id, id);
+    items.push({...item, id} as WatchlistCoin);
   }
-  for (const context of Object.values(saved.contexts)) {
+
+  const contexts: WatchlistState['contexts'] = {};
+  for (const [key, value] of Object.entries(saved.contexts)) {
     if (
-      !isRecord(context) ||
-      !isRecord(context.alerts) ||
-      !isRecord(context.intents) ||
-      !isRecord(context.pendingRemovals)
+      !isRecord(value) ||
+      !isRecord(value.alerts) ||
+      !isRecord(value.intents) ||
+      !isRecord(value.pendingRemovals)
     )
       return fresh();
-    for (const id of Object.keys(context.alerts)) ids.push(id);
-    for (const id of Object.keys(context.intents)) ids.push(id);
-    for (const removal of Object.values(context.pendingRemovals)) {
-      if (!isRecord(removal)) return fresh();
-      ids.push(removal.itemId);
+    const current = value as unknown as AlertContextState;
+    const ids = new Map(rows);
+    const next: AlertContextState = {
+      ...current,
+      alerts: {},
+      intents: {},
+      pendingRemovals: {},
+    };
+    for (const [oldId, entry] of Object.entries(current.alerts)) {
+      if (!validId(oldId) || !validSelector(entry?.alert)) return fresh();
+      const id = watchlistId(entry.alert);
+      ids.set(oldId, id);
+      changed ||= oldId !== id;
+      next.alerts[id] = entry;
     }
+    for (const [keyForRemoval, removal] of Object.entries(
+      current.pendingRemovals,
+    )) {
+      if (!validId(removal?.itemId) || !validSelector(removal.selector))
+        return fresh();
+      const itemId = watchlistId(removal.selector);
+      // The old queue could schedule a duplicate cleanup solely because two
+      // tickers matched. Let the next list restore those alerts instead.
+      if (removal.scope === 'selector' && removal.itemId !== itemId) {
+        changed = true;
+        continue;
+      }
+      if (!ids.has(removal.itemId)) ids.set(removal.itemId, itemId);
+      changed ||= removal.itemId !== itemId;
+      next.pendingRemovals[keyForRemoval] = {...removal, itemId};
+    }
+    for (const [oldId, intent] of Object.entries(current.intents)) {
+      if (!validId(oldId)) return fresh();
+      next.intents[ids.get(oldId) ?? oldId] = intent;
+    }
+    contexts[key] = next;
   }
-  return ids.every(id => typeof id === 'string' && id.startsWith('coin:'))
-    ? (saved as unknown as WatchlistState)
-    : fresh();
+  const original = saved as unknown as WatchlistState;
+  return changed ? {...original, items, contexts} : original;
 };
 
 export const watchlistPersistTransform = createTransform<

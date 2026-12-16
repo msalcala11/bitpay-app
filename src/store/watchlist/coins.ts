@@ -1,3 +1,4 @@
+import type {AssetMetadata} from './asset-metadata';
 import type {SupportedCurrencyOption} from '../../constants/SupportedCurrencyOptions';
 import type {TokenData} from '../../managers/TokenManager';
 import type {PriceAlertSelector} from '../../api/price-alerts/price-alerts.types';
@@ -26,16 +27,12 @@ const SUFFIX_CHAIN: Record<string, string> = {
 
 export const coinSymbol = (symbol: string) => {
   const s = symbol.toLowerCase();
-  return s === 'matic'
-    ? 'pol'
-    : s === 'euroc'
-    ? 'eurc'
-    : s === 'usdc.e'
-    ? 'usdc'
-    : s;
+  return s === 'matic' ? 'pol' : s === 'euroc' ? 'eurc' : s;
 };
 const address = (chain: string, value: string) =>
-  chain === 'sol' ? value : value.toLowerCase();
+  chain === 'sol'
+    ? value
+    : value.toLowerCase().replace(/^([0-9a-f]{40})$/, '0x$1');
 export const assetKey = (asset: WatchlistAsset) =>
   `${asset.chain.toLowerCase()}:${
     asset.tokenAddress
@@ -53,6 +50,7 @@ export const selectorKey = (selector: PriceAlertSelector) =>
 export interface WatchlistSearchEntry extends WatchlistCoin {
   // A transient React/search key. Never persisted or used by the request queue.
   displayKey: string;
+  aliases?: {name: string; symbol: string}[];
 }
 export interface CatalogAsset {
   asset: WatchlistAsset;
@@ -62,10 +60,12 @@ export interface CatalogAsset {
   builtIn: boolean;
 }
 export interface CoinCatalog {
+  metadata?: AssetMetadata;
   coins: WatchlistSearchEntry[];
-  // Built-in defaults only. Listed tickers can have multiple search entries.
-  byId: Map<string, WatchlistSearchEntry>;
-  match: (asset: WatchlistAsset) => WatchlistSearchEntry | undefined;
+  groupKey: (selector: PriceAlertSelector) => string;
+  match: (
+    asset: WatchlistAsset | PriceAlertSelector,
+  ) => WatchlistCoin | undefined;
   resolveAsset: (
     asset: WatchlistAsset | PriceAlertSelector,
   ) => CatalogAsset | undefined;
@@ -81,63 +81,49 @@ export const watchlistCoin = ({
 }: WatchlistCoin): WatchlistCoin => ({id, name, symbol, image, selector});
 const assetSelector = (asset: WatchlistAsset): PriceAlertSelector =>
   asset.tokenAddress
-    ? {chain: asset.chain, tokenAddress: asset.tokenAddress}
+    ? {
+        chain: asset.chain,
+        tokenAddress: address(asset.chain, asset.tokenAddress),
+      }
     : {coin: coinSymbol(asset.currencyAbbreviation)};
 const compareAssets = (a: CatalogAsset, b: CatalogAsset) =>
+  Number(!!a.asset.tokenAddress) - Number(!!b.asset.tokenAddress) ||
+  Number(b.builtIn) - Number(a.builtIn) ||
   CHAIN_ORDER.indexOf(a.asset.chain) - CHAIN_ORDER.indexOf(b.asset.chain) ||
   (a.asset.tokenAddress || '').localeCompare(b.asset.tokenAddress || '');
 
-// Search groups are rebuilt from scratch. Only ticker IDs are ever stored.
+// Membership follows BWS market IDs. Operations and persisted rows always use
+// the exact asset, even when a different chain represents its market in search.
+export const watchlistId = (selector: PriceAlertSelector) =>
+  'coin' in selector
+    ? `coin:${coinSymbol(selector.coin)}`
+    : selectorKey(selector);
+
 export const buildCoinCatalog = (
   options: SupportedCurrencyOption[],
   data: TokenData,
+  metadata?: AssetMetadata,
 ): CoinCatalog => {
-  const byId = new Map<string, WatchlistSearchEntry>();
+  const groupKey = (selector: PriceAlertSelector) => {
+    const key = selectorKey(selector);
+    const id = metadata?.[key]?.marketId;
+    return typeof id === 'string' && id.trim() ? `market:${id}` : key;
+  };
   const exact = new Map<string, CatalogAsset>();
-  const entries = new Map<string, WatchlistSearchEntry>();
-  const builtInAssets = new Map<string, CatalogAsset[]>();
   for (const opt of options) {
-    const symbol = coinSymbol(opt.currencyAbbreviation);
-    const id = `coin:${symbol}`;
     const asset = {
       currencyAbbreviation: opt.currencyAbbreviation,
       chain: opt.chain,
       tokenAddress: opt.tokenAddress,
     };
-    const resolved = {
+    exact.set(assetKey(asset), {
       asset,
       name: opt.currencyName,
-      symbol: opt.currencyAbbreviation.toUpperCase(),
+      symbol: coinSymbol(opt.currencyAbbreviation).toUpperCase(),
       image: {builtin: opt.currencyAbbreviation},
       builtIn: true,
-    };
-    exact.set(assetKey(asset), resolved);
-    builtInAssets.set(id, [...(builtInAssets.get(id) || []), resolved]);
-    if (!byId.has(id))
-      byId.set(id, {
-        id,
-        displayKey: id,
-        name: opt.currencyName,
-        symbol: symbol.toUpperCase(),
-        image: resolved.image,
-        selector: {coin: symbol},
-      });
-    entries.set(assetKey(asset), byId.get(id)!);
+    });
   }
-  for (const [id, assets] of builtInAssets) {
-    const coin = byId.get(id)!;
-    const native = DEFAULT_WATCHLIST.includes(coinSymbol(coin.symbol));
-    const preferred = assets
-      .sort(compareAssets)
-      .find(value => !!value.asset.tokenAddress);
-    coin.selector = native
-      ? {coin: coinSymbol(coin.symbol)}
-      : assetSelector(preferred!.asset);
-  }
-  const groups = new Map<
-    string,
-    {entry: WatchlistSearchEntry; assets: CatalogAsset[]}
-  >();
   for (const [key, token] of Object.entries(data.tokenOptionsByAddress)) {
     const chain =
       data.tokenDataByAddress[key]?.chain ||
@@ -148,76 +134,41 @@ export const buildCoinCatalog = (
       chain,
       tokenAddress: address(chain, token.address),
     };
-    if (exact.has(assetKey(asset))) continue;
-    const resolved = {
+    const keyForAsset = assetKey(asset);
+    if (exact.has(keyForAsset)) continue;
+    exact.set(keyForAsset, {
       asset,
       name: token.name,
-      symbol: token.symbol,
+      symbol: token.symbol.toUpperCase(),
       image: {uri: token.logoURI || ''},
       builtIn: false,
-    };
-    exact.set(assetKey(asset), resolved);
-    const id = `coin:${coinSymbol(token.symbol)}`;
-    const builtin = byId.get(id);
-    if (builtin) {
-      entries.set(assetKey(asset), builtin);
-      continue;
-    }
-    const displayKey = JSON.stringify([
-      token.name,
-      token.symbol,
-      token.logoURI || '',
-    ]);
-    let group = groups.get(displayKey);
-    if (!group) {
-      group = {
-        entry: {
-          id,
-          displayKey,
-          name: token.name,
-          symbol: coinSymbol(token.symbol).toUpperCase(),
-          image: resolved.image,
-          selector: assetSelector(asset),
-        },
-        assets: [],
-      };
-      groups.set(displayKey, group);
-    }
-    group.assets.push(resolved);
-    entries.set(assetKey(asset), group.entry);
+    });
   }
-  for (const {entry, assets} of groups.values())
-    entry.selector = assetSelector(assets.sort(compareAssets)[0].asset);
+
+  // Only addressless legacy links can use an unambiguous ticker or a built-in default.
+  const defaults = new Map<string, CatalogAsset>();
   const symbolChains = new Map<string, CatalogAsset | null>();
+  const groups = new Map<string, CatalogAsset[]>();
   for (const resolved of exact.values()) {
-    const key = `${resolved.asset.chain}:${coinSymbol(
-      resolved.asset.currencyAbbreviation,
-    )}`;
+    const {asset, builtIn} = resolved;
+    const symbol = coinSymbol(asset.currencyAbbreviation);
+    const prior = defaults.get(symbol);
+    if (builtIn && (!prior || compareAssets(resolved, prior) < 0))
+      defaults.set(symbol, resolved);
+    const key = `${asset.chain}:${symbol}`;
     const previous = symbolChains.get(key);
-    if (previous?.builtIn && !resolved.builtIn) continue;
-    symbolChains.set(
-      key,
-      previous === undefined ||
-        (previous &&
-          entries.get(assetKey(previous.asset)) ===
-            entries.get(assetKey(resolved.asset)))
-        ? resolved
-        : null,
-    );
+    if (previous === undefined || builtIn) symbolChains.set(key, resolved);
+    else if (!previous?.builtIn) symbolChains.set(key, null);
+
+    const group = groupKey(assetSelector(asset));
+    const members = groups.get(group);
+    if (members) members.push(resolved);
+    else groups.set(group, [resolved]);
   }
   const resolveAsset = (
     input: WatchlistAsset | PriceAlertSelector,
   ): CatalogAsset | undefined => {
-    if ('coin' in input) {
-      const entry = byId.get(`coin:${coinSymbol(input.coin)}`);
-      if (!entry) return undefined;
-      if (!('coin' in entry.selector)) return resolveAsset(entry.selector);
-      const chain =
-        input.coin === 'pol' || input.coin === 'matic'
-          ? 'matic'
-          : coinSymbol(input.coin);
-      return exact.get(assetKey({chain, currencyAbbreviation: input.coin}));
-    }
+    if ('coin' in input) return defaults.get(coinSymbol(input.coin));
     if (
       'network' in input &&
       input.network &&
@@ -240,44 +191,40 @@ export const buildCoinCatalog = (
         : undefined)
     );
   };
-  return {
-    coins: [
-      ...byId.values(),
-      ...[...groups.values()].map(group => group.entry),
-    ],
-    byId,
-    resolveAsset,
-    match: asset => {
-      const resolved = resolveAsset(asset);
-      return resolved && entries.get(assetKey(resolved.asset));
-    },
-    fromSelector: selector => {
-      const resolved = resolveAsset(selector);
-      if (!resolved) return undefined;
-      const symbol = coinSymbol(resolved.symbol);
-      return {
-        id: `coin:${symbol}`,
-        name: resolved.name,
-        symbol: symbol.toUpperCase(),
-        image: resolved.image,
-        selector: assetSelector(resolved.asset),
-      };
-    },
+
+  const toCoin = (resolved: CatalogAsset): WatchlistCoin => {
+    const {name, symbol, image, asset} = resolved;
+    const selector = assetSelector(asset);
+    return {id: watchlistId(selector), name, symbol, image, selector};
   };
+  const match = (input: WatchlistAsset | PriceAlertSelector) => {
+    const resolved = resolveAsset(input);
+    return resolved && toCoin(resolved);
+  };
+  const coins: WatchlistSearchEntry[] = [];
+  for (const [displayKey, members] of groups) {
+    const [preferred, ...others] = members.sort(compareAssets);
+    const coin = toCoin(preferred);
+    const aliases = others
+      .filter(a => a.name !== coin.name || a.symbol !== coin.symbol)
+      .map(({name, symbol}) => ({name, symbol}));
+    coins.push({...coin, displayKey, ...(aliases.length ? {aliases} : {})});
+  }
+  return {coins, metadata, groupKey, resolveAsset, match, fromSelector: match};
 };
 
-// Eligibility is checked before either membership path, including exact matches.
 export const findWatchlistRow = (
   catalog: CoinCatalog,
   items: WatchlistCoin[],
   input: WatchlistAsset | PriceAlertSelector,
 ) => {
-  const resolved = catalog.resolveAsset(input);
-  if (!resolved) return undefined;
-  const selector = selectorKey(assetSelector(resolved.asset));
+  const coin = catalog.match(input);
+  if (!coin) return undefined;
+  const exact = selectorKey(coin.selector);
+  const key = catalog.groupKey(coin.selector);
   return (
-    items.find(item => selectorKey(item.selector) === selector) ||
-    items.find(item => item.id === `coin:${coinSymbol(resolved.symbol)}`)
+    items.find(item => selectorKey(item.selector) === exact) ||
+    items.find(item => catalog.groupKey(item.selector) === key)
   );
 };
 

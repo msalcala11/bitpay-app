@@ -19,7 +19,7 @@ const mockCatalog = buildCoinCatalog(SupportedCurrencyOptions, {
   tokenOptionsByAddress: {},
   tokenDataByAddress: {},
 });
-const btc = mockCatalog.byId.get('coin:btc')!;
+const btc = mockCatalog.fromSelector({coin: 'btc'})!;
 const LifecycleProbe = () => {
   useWatchlistLifecycle();
   return null;

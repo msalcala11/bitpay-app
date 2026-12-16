@@ -1,4 +1,4 @@
-import React, {useSyncExternalStore} from 'react';
+import React, {useEffect, useSyncExternalStore} from 'react';
 import {View} from 'react-native';
 import {useTranslation} from 'react-i18next';
 import {useTheme} from '../../contexts';
@@ -18,6 +18,7 @@ import {
 } from '../../styles/colors';
 import {
   getCoinCatalog,
+  loadCoinMarkets,
   subscribeCoinCatalog,
 } from '../../store/watchlist/coin-registry';
 import type {WatchlistAsset} from '../../store/watchlist/watchlist.models';
@@ -36,6 +37,10 @@ import type {Option} from '../wallet/components/OptionsSheet';
 export const useWatchlistCoin = (asset: WatchlistAsset) => {
   const catalog = useSyncExternalStore(subscribeCoinCatalog, getCoinCatalog);
   const items = useAppSelector(state => state.WATCHLIST.items);
+  const tokenAddress = asset.tokenAddress;
+  useEffect(() => {
+    if (tokenAddress) void loadCoinMarkets();
+  }, [tokenAddress]);
   const row = findWatchlistRow(catalog, items, asset);
   return {
     coin: row || catalog.match(asset),

@@ -11,7 +11,7 @@ describe('watchlist coin catalog', () => {
   it('groups built-ins across chains, with native selectors and aliases', () => {
     const catalog = buildCoinCatalog(SupportedCurrencyOptions, empty);
     for (const symbol of DEFAULT_WATCHLIST) {
-      expect(catalog.byId.get(`coin:${symbol}`)?.selector).toEqual({
+      expect(catalog.fromSelector({coin: symbol})?.selector).toEqual({
         coin: symbol,
       });
     }
@@ -23,51 +23,53 @@ describe('watchlist coin catalog', () => {
     ).toBe('coin:pol');
     expect(
       catalog.match({currencyAbbreviation: 'EURC', chain: 'eth'})?.id,
-    ).toBe('coin:eurc');
-    expect(catalog.byId.get('coin:usdc')?.selector).toEqual({
+    ).toBe('token:eth:0x1abaea1f7c830bd89acc67ec4af516284b1bc33c');
+    expect(catalog.fromSelector({coin: 'usdc'})?.selector).toEqual({
       chain: 'eth',
       tokenAddress: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
     });
   });
-  it('groups listed tokens by name, symbol and logo, choosing Ethereum first', () => {
+  it('groups markets across chains, using an Ethereum representative and keeping exact actions', () => {
     const token = {
       name: 'Example',
       symbol: 'EX',
       logoURI: 'https://example.test/ex.png',
       decimals: 18,
     };
-    const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
-      ...empty,
-      tokenOptionsByAddress: {
-        '0xabc_m': {...token, address: '0xABC'},
-        '0xdef_e': {...token, address: '0xDEF'},
-        '0xaaa_base': {...token, address: '0xAAA', logoURI: 'different'},
+    const catalog = buildCoinCatalog(
+      SupportedCurrencyOptions,
+      {
+        ...empty,
+        tokenOptionsByAddress: {
+          '0xabc_m': {...token, address: '0xABC'},
+          '0xdef_e': {...token, address: '0xDEF'},
+          '0xaaa_base': {...token, address: '0xAAA', logoURI: 'different'},
+        },
       },
-    });
-    const coin = catalog.match({
-      currencyAbbreviation: 'ex',
-      chain: 'matic',
-      tokenAddress: '0xAbC',
-    });
-    expect(catalog.coins.filter(entry => entry.id === coin?.id)).toHaveLength(
-      2,
+      {
+        'token:eth:0xdef': {
+          marketId: 'ex',
+          marketCapUsd: 1,
+          isStableCoin: false,
+        },
+        'token:matic:0xabc': {
+          marketId: 'ex',
+          marketCapUsd: 1,
+          isStableCoin: false,
+        },
+      },
     );
-    expect(coin?.selector).toEqual({chain: 'eth', tokenAddress: '0xdef'});
-    expect(coin?.image).toEqual({uri: token.logoURI});
+    const [coin, other] = catalog.coins.filter(entry => entry.symbol === 'EX');
+    expect(coin.selector).toEqual({chain: 'eth', tokenAddress: '0xdef'});
+    expect(coin.image).toEqual({uri: token.logoURI});
+    expect(other.selector).toEqual({chain: 'base', tokenAddress: '0xaaa'});
     expect(
       catalog.match({
         currencyAbbreviation: 'ex',
-        chain: 'eth',
-        tokenAddress: '0xDEF',
-      }),
-    ).toBe(coin);
-    expect(
-      catalog.match({
-        currencyAbbreviation: 'ex',
-        chain: 'base',
-        tokenAddress: '0xaaa',
-      }),
-    ).not.toBe(coin);
+        chain: 'matic',
+        tokenAddress: '0xAbC',
+      })?.id,
+    ).toBe('token:matic:0xabc');
   });
   it('keeps native assets identifiable when listed tokens reuse their symbol', () => {
     const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
@@ -91,7 +93,7 @@ describe('watchlist coin catalog', () => {
         chain: 'eth',
         tokenAddress: '0xabc',
       })?.id,
-    ).toBe('coin:eth');
+    ).toBe('token:eth:0xabc');
     expect(
       catalog.match({
         currencyAbbreviation: 'ETH',
@@ -119,7 +121,7 @@ describe('watchlist coin catalog', () => {
         chain: 'base',
         tokenAddress: '0xabc',
       })?.id,
-    ).toBe('coin:usdc');
+    ).toBe('token:base:0xabc');
     expect(
       catalog.match({
         currencyAbbreviation: 'btc',
@@ -146,13 +148,33 @@ describe('watchlist coin catalog', () => {
       AbCd_sol: {...token, address: 'AbCd'},
       '0xabc_m': {...token, address: '0xabc'},
     };
-    const a = buildCoinCatalog([], {...empty, tokenOptionsByAddress: tokens});
-    const b = buildCoinCatalog([], {
-      ...empty,
-      tokenOptionsByAddress: Object.fromEntries(
-        Object.entries(tokens).reverse(),
-      ),
-    });
+    const markets = {
+      'token:sol:AbCd': {
+        marketId: 'example',
+        marketCapUsd: null,
+        isStableCoin: false,
+      },
+      'token:matic:0xabc': {
+        marketId: 'example',
+        marketCapUsd: null,
+        isStableCoin: false,
+      },
+    };
+    const a = buildCoinCatalog(
+      [],
+      {...empty, tokenOptionsByAddress: tokens},
+      markets,
+    );
+    const b = buildCoinCatalog(
+      [],
+      {
+        ...empty,
+        tokenOptionsByAddress: Object.fromEntries(
+          Object.entries(tokens).reverse(),
+        ),
+      },
+      markets,
+    );
     expect(a.coins[0].id).toBe(b.coins[0].id);
     expect(a.coins[0].selector).toEqual({
       chain: 'matic',
@@ -172,9 +194,10 @@ describe('watchlist coin catalog', () => {
 
 describe('repair 2.8: built-in default selectors', () => {
   it('keeps the built-in USDC contract when a listed lookalike sorts before it', () => {
-    const before = buildCoinCatalog(SupportedCurrencyOptions, empty).byId.get(
-      'coin:usdc',
-    )!;
+    const before = buildCoinCatalog(
+      SupportedCurrencyOptions,
+      empty,
+    ).fromSelector({coin: 'usdc'})!;
     const after = buildCoinCatalog(SupportedCurrencyOptions, {
       ...empty,
       tokenOptionsByAddress: {
@@ -187,15 +210,17 @@ describe('repair 2.8: built-in default selectors', () => {
         },
       },
     });
-    expect(after.byId.get('coin:usdc')?.selector).toEqual(before.selector);
+    expect(after.fromSelector({coin: 'usdc'})?.selector).toEqual(
+      before.selector,
+    );
     expect(
       after.match({
         chain: 'eth',
         currencyAbbreviation: 'usdc',
         tokenAddress: '0x0000',
       })?.id,
-    ).toBe('coin:usdc');
-    expect(after.byId.get('coin:usdc')?.image).toEqual(before.image);
+    ).toBe('token:eth:0x0000');
+    expect(after.fromSelector({coin: 'usdc'})?.image).toEqual(before.image);
   });
   it('defaults WETH to its built-in Polygon contract before and after Ethereum details load', () => {
     const expected = {
@@ -203,7 +228,7 @@ describe('repair 2.8: built-in default selectors', () => {
       tokenAddress: '0x7ceb23fd6bc0add59e62ac25578270cff1b9f619',
     };
     const before = buildCoinCatalog(SupportedCurrencyOptions, empty);
-    expect(before.byId.get('coin:weth')?.selector).toEqual(expected);
+    expect(before.fromSelector({coin: 'weth'})?.selector).toEqual(expected);
     const after = buildCoinCatalog(SupportedCurrencyOptions, {
       ...empty,
       tokenOptionsByAddress: {
@@ -216,7 +241,7 @@ describe('repair 2.8: built-in default selectors', () => {
         },
       },
     });
-    expect(after.byId.get('coin:weth')?.selector).toEqual(expected);
+    expect(after.fromSelector({coin: 'weth'})?.selector).toEqual(expected);
     expect(
       !!after.resolveAsset({
         chain: 'eth',
@@ -318,7 +343,7 @@ describe('chain-and-ticker lookup priority', () => {
   });
 
   it.each([false, true])(
-    'keeps the last listed asset within one entry (reversed: %s)',
+    'never guesses between identical-looking listed contracts (reversed: %s)',
     reversed => {
       const entries: Array<[string, ReturnType<typeof token>]> = [
         ['0xa_e', token('Same token', 'SAME', '0xa')],
@@ -330,9 +355,9 @@ describe('chain-and-ticker lookup priority', () => {
         tokenOptionsByAddress: Object.fromEntries(entries),
       });
       expect(
-        catalog.resolveAsset({chain: 'eth', currencyAbbreviation: 'same'})
-          ?.asset.tokenAddress,
-      ).toBe(entries.at(-1)![1].address);
+        catalog.resolveAsset({chain: 'eth', currencyAbbreviation: 'same'}),
+      ).toBeUndefined();
+      expect(catalog.coins.filter(x => x.symbol === 'SAME')).toHaveLength(2);
     },
   );
 });

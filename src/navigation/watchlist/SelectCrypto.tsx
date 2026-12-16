@@ -19,15 +19,12 @@ import {CurrencyImage} from '../../components/currency-image/CurrencyImage';
 import {TouchableOpacity} from '../../components/base/TouchableOpacity';
 import {
   getCoinCatalog,
+  loadCoinMarkets,
   subscribeCoinCatalog,
 } from '../../store/watchlist/coin-registry';
 import {openPriceAlert, addCoinFromUi} from './watchlistUi.effects';
 import {indexWatchlistCoins, searchWatchlistCoins} from './coinSearch';
-import {
-  cachedAssetMetadata,
-  fetchAssetMetadata,
-  orderByMarketCap,
-} from '../../store/watchlist/asset-metadata';
+import {orderByMarketCap} from '../../store/watchlist/asset-metadata';
 import {watchlistImage} from './watchlistRows';
 import {Slate, Slate30, SlateDark} from '../../styles/colors';
 import AngleRight from '../../../assets/img/angle-right.svg';
@@ -52,21 +49,19 @@ export default function SelectCrypto() {
   const catalog = useSyncExternalStore(subscribeCoinCatalog, getCoinCatalog);
   const items = useAppSelector(state => state.WATCHLIST.items);
   const [query, setQuery] = useState('');
-  const [metadata, setMetadata] = useState(cachedAssetMetadata);
   const picked = useRef(false);
   const list = useRef<FlatList>(null);
   useEffect(() => {
-    let active = true;
-    void fetchAssetMetadata('all').then(assets => {
-      if (active && assets) setMetadata(assets);
-    });
-    return () => {
-      active = false;
-    };
+    void loadCoinMarkets();
   }, []);
   const rows = useMemo(
-    () => indexWatchlistCoins(orderByMarketCap(catalog.coins, metadata), items),
-    [catalog, metadata, items],
+    () =>
+      indexWatchlistCoins(
+        orderByMarketCap(catalog.coins, catalog.metadata),
+        items,
+        catalog.groupKey,
+      ),
+    [catalog, items],
   );
   const results = useMemo(
     () => searchWatchlistCoins(rows, query),
@@ -166,7 +161,7 @@ export default function SelectCrypto() {
           keyExtractor={({coin}) => coin.displayKey}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{paddingBottom: 150}}
-          renderItem={({item: {coin: item, watched}}) => {
+          renderItem={({item: {coin: item, watched, label}}) => {
             return (
               <TouchableOpacity
                 accessible
@@ -177,9 +172,9 @@ export default function SelectCrypto() {
                   watched
                     ? t('{{name}} {{symbol}}, on watchlist, dimmed', {
                         name: item.name,
-                        symbol: item.symbol,
+                        symbol: label,
                       })
-                    : `${item.name} ${item.symbol}`
+                    : `${item.name} ${label}`
                 }
                 onPress={() => pick(item)}
                 style={{
@@ -211,7 +206,7 @@ export default function SelectCrypto() {
                       marginTop: 6,
                       color: theme.dark ? Slate30 : SlateDark,
                     }}>
-                    {item.symbol.toUpperCase()}
+                    {label}
                   </BaseText>
                 </View>
                 {watched ? (

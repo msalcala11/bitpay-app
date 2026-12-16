@@ -16,6 +16,7 @@ import {
   selectorKey,
   findWatchlistRow,
   watchlistCoin,
+  watchlistId,
   type CoinCatalog,
 } from './coins';
 import {
@@ -55,7 +56,7 @@ export class PriceAlertQueue {
   private generation = 0;
   private active?: string;
   private desiredEnabled = new Map<string, boolean>();
-  private pendingUserOrders = new Set<number>();
+  private pendingUserOrders = new Map<number, WatchlistCoin>();
   private permissionWaiters = new Set<{ticket: Ticket; resolve: () => void}>();
 
   constructor(private readonly deps: AlertQueueDependencies) {}
@@ -109,19 +110,6 @@ export class PriceAlertQueue {
         ...state.contexts[key],
         disabled: false,
       };
-      context.pendingRemovals = Object.fromEntries(
-        Object.entries(context.pendingRemovals).map(([selector, removal]) => [
-          selector,
-          {
-            ...removal,
-            scope:
-              removal.scope ??
-              (context.intents[removal.itemId]?.kind === 'remove'
-                ? 'coin'
-                : 'selector'),
-          },
-        ]),
-      );
       this.deps.write({
         ...state,
         activeContext: key,
@@ -342,6 +330,67 @@ export class PriceAlertQueue {
     }
   }
 
+  // Coalesce rows when metadata arrives late. Keep an alerted contract in the
+  // first position for its market. If two saved alerts now share a market,
+  // keep both accessible until the user turns one off.
+  private groupItems(state: WatchlistState): WatchlistState {
+    const catalog = this.deps.catalog();
+    if (!catalog.metadata) return state;
+    const contexts = Object.values(state.contexts);
+    const pinned = ({id, selector}: WatchlistCoin) =>
+      contexts.some(
+        ctx =>
+          ctx.alerts[id] ||
+          this.pendingUserOrders.has(ctx.intents[id]?.order) ||
+          ctx.unknownSelectors?.[selectorKey(selector)],
+      );
+    const positions = new Map<string, number>();
+    const items: WatchlistCoin[] = [];
+    for (const item of state.items) {
+      const key = catalog.groupKey(item.selector);
+      const index = positions.get(key);
+      if (index === undefined) {
+        positions.set(key, items.length);
+        items.push(item);
+      } else if (pinned(item)) {
+        if (pinned(items[index])) items.push(item);
+        else items[index] = item;
+      }
+    }
+    return items.length === state.items.length ? state : {...state, items};
+  }
+
+  private finishOrder(ticket: Ticket, order: number) {
+    this.pendingUserOrders.delete(order);
+    if (!this.current(ticket)) return;
+    const state = this.deps.read();
+    const grouped = this.groupItems(state);
+    if (grouped !== state) this.deps.write(grouped);
+  }
+
+  private selectedCoin(coin: WatchlistCoin) {
+    const state = this.deps.read();
+    const catalog = this.deps.catalog();
+    const row = findWatchlistRow(catalog, state.items, coin.selector);
+    if (row) return row;
+
+    // A pending save has no row yet. Serialize equivalent saves on its original
+    // contract so the latest threshold wins, even while waiting for permission.
+    const context = this.deps.environment().context;
+    const intents = context && state.contexts[context]?.intents;
+    if (!intents || !this.pendingUserOrders.size) return coin;
+    const key = catalog.groupKey(coin.selector);
+    for (const [order, pending] of this.pendingUserOrders) {
+      if (
+        intents[pending.id]?.order === order &&
+        catalog.groupKey(pending.selector) === key
+      ) {
+        return pending;
+      }
+    }
+    return coin;
+  }
+
   private reconcile(
     ticket: Ticket,
     response: PriceAlertsResponse,
@@ -360,120 +409,45 @@ export class PriceAlertQueue {
       : {...context.alerts};
     const pendingRemovals = {...context.pendingRemovals};
     const unresolved: PriceAlert[] = [];
-    let order = state.order;
-    // Preserve UI state changed since this list started, even without a badge.
+    const busy = (id: string) =>
+      context.intents[id]?.order > requestOrder ||
+      this.pendingUserOrders.has(context.intents[id]?.order);
     for (const [id, value] of Object.entries(context.alerts)) {
-      if (
-        context.intents[id]?.order > requestOrder ||
-        this.pendingUserOrders.has(context.intents[id]?.order)
-      ) {
-        alerts[id] = value;
-      }
+      if (busy(id)) alerts[id] = value;
     }
-    const groups = new Map<
-      string,
-      {coin: WatchlistCoin; alerts: PriceAlert[]}
-    >();
+    // Every rule and removal belongs to one exact selector. A market match
+    // alone must never retarget an edit or queue a DELETE for another contract.
     for (const alert of response.alerts) {
-      if (pendingRemovals[selectorKey(alert)]) {
+      const key = selectorKey(alert);
+      const id = watchlistId(alert);
+      if (pendingRemovals[key]) continue;
+      const intent = context.intents[id];
+      if (intent?.kind === 'remove') {
+        pendingRemovals[key] = {
+          itemId: id,
+          selector: alert,
+          order: intent.order,
+        };
         continue;
       }
-      const key = selectorKey(alert);
-      const recordedId = Object.entries(context.alerts).find(
-        ([, value]) => selectorKey(value.alert) === key,
-      )?.[0];
-      const token = catalog.fromSelector(alert);
-      const recordedRow =
-        recordedId && items.find(item => item.id === recordedId);
-      const coin = recordedId
-        ? recordedRow || {
-            ...(token || {
-              name: alert.name || recordedId.slice(5),
-              image: {uri: ''},
-              selector: normalizeSelector(alert),
-            }),
-            id: recordedId,
-            symbol: recordedId.slice(5).toUpperCase(),
-          }
-        : items.find(item => selectorKey(item.selector) === key) ||
-          (token && (items.find(item => item.id === token.id) || token));
+      if (busy(id)) continue;
+      const index = items.findIndex(item => item.id === id);
+      const display = catalog.fromSelector(alert);
+      const coin = items[index] ?? display;
       if (!coin) {
         unresolved.push(alert);
         continue;
       }
-      const intent = context.intents[coin.id];
-      const removalOrder = Math.max(
-        intent?.kind === 'remove' ? intent.order : -1,
-        ...Object.values(pendingRemovals)
-          .filter(
-            removal => removal.itemId === coin.id && removal.scope === 'coin',
-          )
-          .map(removal => removal.order),
-      );
-      if (removalOrder >= 0) {
-        pendingRemovals[selectorKey(alert)] = {
-          itemId: coin.id,
-          selector: alert,
-          order: removalOrder,
-          scope: 'coin',
-        };
-        continue;
-      }
-      if (
-        intent?.order > requestOrder ||
-        this.pendingUserOrders.has(intent?.order)
-      ) {
-        continue;
-      }
-      const group = groups.get(coin.id) || {
-        coin,
-        alerts:
-          !backendSnapshot && context.alerts[coin.id]
-            ? [context.alerts[coin.id].alert]
-            : [],
-      };
-      group.alerts.push(alert);
-      groups.set(coin.id, group);
-    }
-    for (const [id, group] of groups) {
-      const recorded = context.alerts[id]?.alert;
-      const chosen = items.find(item => item.id === id)?.selector;
-      const kept =
-        group.alerts.find(
-          alert => recorded && selectorKey(recorded) === selectorKey(alert),
-        ) ||
-        group.alerts.find(
-          alert => chosen && selectorKey(chosen) === selectorKey(alert),
-        ) ||
-        group.alerts[0];
-      alerts[id] = {
-        ...(!backendSnapshot ? context.alerts[id] : {}),
-        alert: kept,
-      };
-      const index = items.findIndex(item => item.id === id);
-      const display = catalog.fromSelector(kept);
+      alerts[id] = {...(!backendSnapshot ? context.alerts[id] : {}), alert};
       const item = {
-        ...watchlistCoin(group.coin),
-        name: display?.name || group.coin.name,
-        image: display?.image || group.coin.image,
-        selector: normalizeSelector(kept),
+        ...watchlistCoin(coin),
+        name: display?.name || coin.name,
+        symbol: display?.symbol || coin.symbol,
+        image: display?.image || coin.image,
+        selector: normalizeSelector(alert),
       };
-      if (index < 0) {
-        items.push(item);
-      } else {
-        items[index] = item;
-      }
-      for (const duplicate of group.alerts) {
-        if (selectorKey(duplicate) === selectorKey(kept)) {
-          continue;
-        }
-        pendingRemovals[selectorKey(duplicate)] = {
-          itemId: id,
-          selector: duplicate,
-          order: ++order,
-          scope: 'selector',
-        };
-      }
+      if (index < 0) items.push(item);
+      else items[index] = item;
     }
     // A list settles outcomes at its snapshot time only. Timed-out requests
     // might still arrive at the server later; no server ordering is assumed.
@@ -492,33 +466,34 @@ export class PriceAlertQueue {
           ),
         )
       : context.intents;
-    this.deps.write({
-      ...state,
-      order,
-      items,
-      contexts: {
-        ...state.contexts,
-        [ticket.key]: {
-          ...context,
-          alerts,
-          pendingRemovals,
-          unresolved,
-          unresolvedOrder: backendSnapshot
-            ? requestOrder
-            : context.unresolvedOrder,
-          unknownSelectors,
-          intents,
-          ...(backendSnapshot
-            ? {
-                registration: response.registration,
-                registrationUnknown: false,
-                attemptedSave:
-                  context.attemptedSave || response.registration.registered,
-              }
-            : {}),
+    this.deps.write(
+      this.groupItems({
+        ...state,
+        items,
+        contexts: {
+          ...state.contexts,
+          [ticket.key]: {
+            ...context,
+            alerts,
+            pendingRemovals,
+            unresolved,
+            unresolvedOrder: backendSnapshot
+              ? requestOrder
+              : context.unresolvedOrder,
+            unknownSelectors,
+            intents,
+            ...(backendSnapshot
+              ? {
+                  registration: response.registration,
+                  registrationUnknown: false,
+                  attemptedSave:
+                    context.attemptedSave || response.registration.registered,
+                }
+              : {}),
+          },
         },
-      },
-    });
+      }),
+    );
   }
 
   private async list(ticket: Ticket) {
@@ -615,7 +590,8 @@ export class PriceAlertQueue {
     };
   }
 
-  remove(coin: WatchlistCoin) {
+  remove(input: WatchlistCoin) {
+    const coin = this.selectedCoin(input);
     const ticket = this.activate();
     const state = this.deps.read();
     const context = ticket ? this.context(ticket) : undefined;
@@ -630,27 +606,18 @@ export class PriceAlertQueue {
         alert ||
         state.items.find(item => item.id === coin.id)?.selector ||
         coin.selector;
-      const pendingRemovals = Object.fromEntries(
-        Object.entries(context.pendingRemovals).map(([key, removal]) => [
-          key,
-          removal.itemId === coin.id
-            ? {...removal, order, scope: 'coin' as const}
-            : removal,
-        ]),
-      );
       contexts[ticket.key] = {
         ...context,
         alerts,
         intents: {...context.intents, [coin.id]: {order, kind: 'remove'}},
         pendingRemovals: {
-          ...pendingRemovals,
+          ...context.pendingRemovals,
           ...(context.attemptedSave || context.registration?.registered
             ? {
                 [selectorKey(selector)]: {
                   itemId: coin.id,
                   selector,
                   order,
-                  scope: 'coin' as const,
                 },
               }
             : {}),
@@ -664,7 +631,8 @@ export class PriceAlertQueue {
     return alert;
   }
 
-  save(coin: WatchlistCoin, threshold: PriceAlertThreshold) {
+  save(input: WatchlistCoin, threshold: PriceAlertThreshold) {
+    const coin = this.selectedCoin(input);
     const ticket = this.activate();
     if (!ticket) {
       return Promise.reject(new PriceAlertsError('NOT_READY'));
@@ -682,7 +650,7 @@ export class PriceAlertQueue {
         coin.selector,
     );
     const order = this.intent(ticket, coin.id, 'save');
-    this.pendingUserOrders.add(order);
+    this.pendingUserOrders.set(order, coin);
     this.patch(ticket, () => ({attemptedSave: true}));
     return this.enqueueAfterPermission(ticket, async () => {
       if (!this.wanted(ticket, coin.id, order)) {
@@ -734,6 +702,7 @@ export class PriceAlertQueue {
         ...watchlistCoin(item),
         selector,
         name: display?.name || item.name,
+        symbol: display?.symbol || item.symbol,
         image: display?.image || item.image,
       });
       const items = latest.items.some(item => item.id === coin.id)
@@ -745,15 +714,6 @@ export class PriceAlertQueue {
         ticket,
         current => {
           const pendingRemovals = {...current.pendingRemovals};
-          for (const [pendingKey, removal] of Object.entries(pendingRemovals)) {
-            if (
-              removal.itemId === coin.id &&
-              removal.order < order &&
-              removal.scope === 'coin'
-            ) {
-              pendingRemovals[pendingKey] = {...removal, scope: 'selector'};
-            }
-          }
           const key = selectorKey(selector);
           if (pendingRemovals[key]?.order < order) {
             delete pendingRemovals[key];
@@ -770,18 +730,19 @@ export class PriceAlertQueue {
       );
       return saved;
     }).finally(() => {
-      this.pendingUserOrders.delete(order);
+      this.finishOrder(ticket, order);
     });
   }
 
-  turnOff(coin: WatchlistCoin) {
+  turnOff(input: WatchlistCoin) {
+    const coin = this.selectedCoin(input);
     const ticket = this.activate();
     if (!ticket) {
       return Promise.reject(new PriceAlertsError('NOT_READY'));
     }
     const alert = this.context(ticket).alerts[coin.id]?.alert;
     const order = this.intent(ticket, coin.id, 'off');
-    this.pendingUserOrders.add(order);
+    this.pendingUserOrders.set(order, coin);
     return this.enqueue(ticket, async () => {
       if (!this.wanted(ticket, coin.id, order)) {
         return;
@@ -802,7 +763,7 @@ export class PriceAlertQueue {
       });
       return alert;
     }).finally(() => {
-      this.pendingUserOrders.delete(order);
+      this.finishOrder(ticket, order);
     });
   }
 
@@ -900,10 +861,15 @@ export class PriceAlertQueue {
     const items = state.items.map(item => {
       const display = catalog.fromSelector(item.selector);
       return display
-        ? {...item, name: display.name, image: display.image}
+        ? {
+            ...item,
+            name: display.name,
+            symbol: display.symbol,
+            image: display.image,
+          }
         : item;
     });
-    this.deps.write({...state, items});
+    this.deps.write(this.groupItems({...state, items}));
     const ticket = this.activate();
     if (!ticket) {
       return;

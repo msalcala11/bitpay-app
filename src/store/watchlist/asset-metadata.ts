@@ -6,7 +6,7 @@ import type {WatchlistCoin} from './watchlist.models';
 
 export type AssetMetadata = Record<
   string,
-  {marketCapUsd: number | null; isStableCoin: boolean}
+  {marketId?: string; marketCapUsd: number | null; isStableCoin: boolean}
 >;
 
 const url = `${BASE_MARKET_DATA_URL}/v1/assetmetadata/`;
@@ -33,7 +33,7 @@ async function requestMetadata(path: string) {
   }
 }
 
-// Keep the large catalog out of Redux. Only Select Crypto requests it.
+// Keep the full market snapshot out of Redux and fetch it on demand.
 export const cachedAssetMetadata = () => cached?.assets;
 export const fetchAssetMetadata = async (scope: 'native' | 'all') => {
   if (cached && Date.now() < cached.expires) return cached.assets;

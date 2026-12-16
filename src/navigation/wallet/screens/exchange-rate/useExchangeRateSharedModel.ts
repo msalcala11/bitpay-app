@@ -382,6 +382,7 @@ const useExchangeRateSharedModel = (): ExchangeRateSharedModel => {
   const marketStatsCacheKey = getMarketStatsCacheKey({
     fiatCode: resolvedQuoteCurrency,
     coin: normalizedCoin,
+    ...historicalRateIdentity,
   });
 
   const marketStats = useAppSelector(
@@ -454,8 +455,8 @@ const useExchangeRateSharedModel = (): ExchangeRateSharedModel => {
   const chartLineColor =
     theme.dark && rawCoinColor === Black ? White : rawCoinColor;
 
+  const hasWatchlistActions = !isAssetBalanceHistoryMode && !!watchlistCoin;
   useLayoutEffect(() => {
-    const hasWatchlistActions = !isAssetBalanceHistoryMode && !!watchlistCoin;
     navigation.setOptions({
       headerTitle: () =>
         React.createElement(
@@ -483,9 +484,8 @@ const useExchangeRateSharedModel = (): ExchangeRateSharedModel => {
   }, [
     currencyName,
     navigation,
-    watchlistCoin,
+    hasWatchlistActions,
     assetContext,
-    isAssetBalanceHistoryMode,
     windowWidth,
   ]);
 

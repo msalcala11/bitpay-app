@@ -40,7 +40,7 @@ it('preserves the app’s built-in price and change calculation', () => {
     },
   ]);
   const rows = buildWatchlistRows(
-    [catalog.byId.get('coin:btc')!],
+    [catalog.fromSelector({coin: 'btc'})!],
     {},
     {},
     'USD',
@@ -58,8 +58,8 @@ describe('exact-asset built-in row prices', () => {
     tokenOptionsByAddress: {},
     tokenDataByAddress: {},
   });
-  const usdc = catalog.byId.get('coin:usdc')!;
-  const eth = catalog.byId.get('coin:eth')!;
+  const usdc = catalog.fromSelector({coin: 'usdc'})!;
+  const eth = catalog.fromSelector({coin: 'eth'})!;
   const polygon = SupportedCurrencyOptions.find(
     option =>
       option.currencyAbbreviation === 'usdc.e' && option.chain === 'matic',
@@ -250,7 +250,7 @@ it('keeps stablecoins, and listed unheld tokens with their own images and missin
   });
   const coin = catalog.fromSelector({chain: 'eth', tokenAddress: '0xabc'})!;
   const rows = buildWatchlistRows(
-    [catalog.byId.get('coin:usdc')!, coin],
+    [catalog.fromSelector({coin: 'usdc'})!, coin],
     {},
     {},
     'USD',
@@ -275,7 +275,7 @@ describe('watchlist chart-price fallback', () => {
   const ape = buildCoinCatalog(SupportedCurrencyOptions, {
     tokenOptionsByAddress: {},
     tokenDataByAddress: {},
-  }).byId.get('coin:ape')!;
+  }).fromSelector({coin: 'ape'})!;
   const token = {
     id: 'coin:sample',
     name: 'Sample',
@@ -416,7 +416,7 @@ it('opens the EURC row asset with the application abbreviation euroc', () => {
     tokenDataByAddress: {},
     tokenOptionsByAddress: {},
   });
-  const row = catalog.byId.get('coin:eurc')!;
+  const row = catalog.fromSelector({coin: 'eurc'})!;
   expect(watchlistAsset(row, catalog)).toMatchObject({
     currencyAbbreviation: 'euroc',
     chain: 'eth',

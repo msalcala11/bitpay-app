@@ -35,7 +35,10 @@ it('parses native and token links, including encoded values and Solana case', ()
       catalog,
       true,
     ),
-  ).toMatchObject({status: 'resolved', coin: {id: 'coin:usdc'}});
+  ).toMatchObject({
+    status: 'resolved',
+    coin: {id: 'token:eth:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'},
+  });
   expect(
     resolveExchangeRateLink({currencyAbbreviation: 'unknown'}, catalog, true),
   ).toEqual({status: 'unknown'});

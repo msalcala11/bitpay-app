@@ -62,7 +62,7 @@ it('navigates the EURC row using euroc and its chosen contract, not the displaye
     tokenOptionsByAddress: {},
     tokenDataByAddress: {},
   });
-  const coin = catalog.byId.get('coin:eurc')!;
+  const coin = catalog.fromSelector({coin: 'eurc'})!;
   const row: any = {
     currencyAbbreviation: 'EURC',
     currencyName: coin.name,
