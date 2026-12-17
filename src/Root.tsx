@@ -139,6 +139,7 @@ import {
 } from './perf/PerfMonitor';
 import {reportFullyDrawn} from './perf/fullyDrawn';
 import {markFirstScreenShown} from './utils/startupSignals';
+import {isPasswordAutofillWindowOpen} from './utils/passwordAutofillWindow';
 import {showBlur} from './store/app/app.actions';
 import SettingsGroup, {
   SettingsGroupParamList,
@@ -660,6 +661,14 @@ export default () => {
             dispatch(AppActions.showBlur(true));
           } else {
             dispatch(AppActions.showBlur(false));
+          }
+          if (status === 'inactive' && isPasswordAutofillWindowOpen()) {
+            const timeSinceBoot = await Timer.getRelativeTime();
+            dispatch(
+              AppActions.lockAuthorizedUntil(
+                Number(timeSinceBoot) + LOCK_AUTHORIZED_TIME,
+              ),
+            );
           }
         }
       }

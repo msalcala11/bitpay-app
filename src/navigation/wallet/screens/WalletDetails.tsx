@@ -126,6 +126,7 @@ import {
   IsMoved,
   IsReceived,
   IsShared,
+  IsTSSShared,
   TX_HISTORY_LIMIT,
 } from '../../../store/wallet/effects/transactions/transactions';
 import {
@@ -1106,6 +1107,7 @@ const WalletDetails: React.FC<WalletDetailsScreenProps> = ({route}) => {
   const [isScrolling, setIsScrolling] = useState<boolean>(false);
   const openedTxidRef = useRef<string | undefined>(undefined);
   const walletChartChangeRowStyle = useMemo(() => ({marginTop: 2}), []);
+  const isSharedWallet = IsShared(fullWalletObj) || IsTSSShared(fullWalletObj);
 
   const setNeedActionTxps = useCallback(
     (txps: TransactionProposal[]) => {
@@ -1129,8 +1131,7 @@ const WalletDetails: React.FC<WalletDetailsScreenProps> = ({route}) => {
           ((!action || action.type === 'failed') && txp.status === 'pending') ||
           (action && txp.status === 'accepted')
         ) {
-          const target =
-            fullWalletObj.credentials.n > 1 ? txpsPending : txpsUnsent;
+          const target = isSharedWallet ? txpsPending : txpsUnsent;
           target.push(txp);
         }
       });
@@ -1147,7 +1148,7 @@ const WalletDetails: React.FC<WalletDetailsScreenProps> = ({route}) => {
       chain,
       currencyAbbreviation,
       fullWalletObj.credentials.copayerId,
-      fullWalletObj.credentials.n,
+      isSharedWallet,
       tokenAddress,
       walletId,
     ],
@@ -1389,27 +1390,7 @@ const WalletDetails: React.FC<WalletDetailsScreenProps> = ({route}) => {
         tx = await dispatch(
           buildBtcSpeedupTx(fullWalletObj, transaction, address),
         );
-
-        dispatch(
-          showBottomNotificationModal({
-            type: 'warning',
-            title: t('Miner fee notice'),
-            message: t(
-              'Because you are speeding up this transaction, the Bitcoin miner fee () will be deducted from the total.',
-              {speedupFee: tx.speedupFee, currencyAbbreviation},
-            ),
-            enableBackdropDismiss: true,
-            actions: [
-              {
-                text: t('Got It'),
-                action: () => {
-                  goToConfirm(tx);
-                },
-                primary: true,
-              },
-            ],
-          }),
-        );
+        goToConfirm(tx);
       }
     } catch (e) {
       switch (e) {
@@ -2096,7 +2077,7 @@ const WalletDetails: React.FC<WalletDetailsScreenProps> = ({route}) => {
               <>
                 <TransactionSectionHeaderContainer>
                   <H5>
-                    {fullWalletObj.credentials.n > 1
+                    {isSharedWallet
                       ? t('Pending Proposals')
                       : t('Unsent Transactions')}
                   </H5>
@@ -2104,8 +2085,7 @@ const WalletDetails: React.FC<WalletDetailsScreenProps> = ({route}) => {
                     <ProposalBadge>{pendingTxps.length}</ProposalBadge>
                   </ProposalBadgeContainer>
                 </TransactionSectionHeaderContainer>
-                {fullWalletObj.credentials.n > 1 &&
-                needActionPendingTxps.length > 0
+                {isSharedWallet && needActionPendingTxps.length > 0
                   ? renderTxp(needActionPendingTxps)
                   : needActionUnsentTxps.length > 0
                   ? renderTxp(needActionUnsentTxps)

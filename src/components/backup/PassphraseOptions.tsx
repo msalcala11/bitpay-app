@@ -22,9 +22,11 @@ const styles = StyleSheet.create({
 export const PassphraseOptions = ({
   value,
   onChange,
+  disabled,
 }: {
   value: string;
   onChange: (value: string) => void;
+  disabled?: boolean;
 }) => {
   const {t} = useTranslation();
   const theme = useTheme();
@@ -43,6 +45,7 @@ export const PassphraseOptions = ({
     <AdvancedOptionsContainer>
       <AdvancedOptionsButton
         testID="show-advanced-options"
+        disabled={disabled}
         accessibilityLabel={
           open ? t('Hide Advanced Options') : t('Show Advanced Options')
         }
@@ -63,9 +66,10 @@ export const PassphraseOptions = ({
               accessibilityLabel={t('Wallet password')}
               placeholder={'strongPassword123'}
               type={'password'}
-              textContentType={'none'}
+              textContentType={'oneTimeCode'}
               autoComplete={'off'}
               value={value}
+              disabled={disabled}
               onChangeText={onChange}
             />
           </View>

@@ -120,7 +120,7 @@ export type WalletGroupParamList = {
   BackupKey: BackupParamList;
   BackupOnboarding: BackupOnboardingParamList;
   CloudBackupPassword: CloudBackupPasswordParamList;
-  RestoreFromCloud: {context?: string};
+  RestoreFromCloud: {context?: string; reconnect?: boolean};
   RestoreFromCloudPassword: RestoreFromCloudPasswordParamList;
   BackupSharedKey: BackupSharedKeyParamList;
   RecoveryPhrase: RecoveryPhraseParamList;
@@ -444,6 +444,7 @@ const WalletGroup = ({Wallet, theme}: WalletProps) => {
         }}
         name={WalletScreens.PAY_PRO_CONFIRM}
         component={PayProConfirm}
+        getId={({params}) => params.payProOptions.paymentId}
       />
       <Wallet.Screen
         options={{

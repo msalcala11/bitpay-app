@@ -2376,6 +2376,13 @@ const GlobalSelect: React.FC<GlobalSelectScreenProps | GlobalSelectProps> = ({
     }
   }, [receiveWallet]);
 
+  const keyboardDismissMode =
+    useAsModal && Platform.OS === 'ios'
+      ? context === 'swapTo'
+        ? 'on-drag'
+        : 'interactive'
+      : undefined;
+
   return (
     <SafeAreaView style={styles.safeAreaView}>
       {useAsModal && (
@@ -2439,6 +2446,7 @@ const GlobalSelect: React.FC<GlobalSelectScreenProps | GlobalSelectProps> = ({
           selectedAssetsFromAccount.length === 0 && (
             <FlashListCointainer>
               <FlashList
+                keyboardDismissMode={keyboardDismissMode}
                 contentContainerStyle={{paddingBottom: 150}}
                 data={flatListData}
                 extraData={hideAllBalances}
@@ -2476,6 +2484,7 @@ const GlobalSelect: React.FC<GlobalSelectScreenProps | GlobalSelectProps> = ({
               </TitleNameContainer>
               <FlashListCointainer style={{height: HEIGHT - 235}}>
                 <FlashList
+                  keyboardDismissMode={keyboardDismissMode}
                   contentContainerStyle={{paddingBottom: 300}}
                   data={
                     !searchVal && !selectedChainFilterOption
