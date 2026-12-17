@@ -1,4 +1,5 @@
 import Braze from '@braze/react-native-sdk';
+import {checkNotifications, RESULTS} from 'react-native-permissions';
 import {BrazeClientWrapper} from '.';
 
 jest.mock('@env', () => ({}));
@@ -7,6 +8,7 @@ jest.mock('@braze/react-native-sdk', () => ({
   getDeviceId: jest.fn(),
   logCustomEvent: jest.fn(),
   changeUser: jest.fn(),
+  setEmail: jest.fn(),
   requestImmediateDataFlush: jest.fn(),
   requestPushPermission: jest.fn(),
 }));
@@ -14,6 +16,7 @@ jest.mock('@braze/react-native-sdk', () => ({
 jest.mock('react-native-permissions', () => ({
   checkNotifications: jest.fn(),
   RESULTS: {
+    DENIED: 'denied',
     GRANTED: 'granted',
     LIMITED: 'limited',
   },
@@ -57,7 +60,7 @@ describe('BrazeClientWrapper without SDK configuration', () => {
   });
 });
 
-describe('Braze device ID', () => {
+describe('Braze with SDK configuration', () => {
   const env = jest.requireMock('@env');
   const native = jest.mocked(Braze.getDeviceId);
   const id = 'da85e543-cfc3-4abe-a118-06c389bcca37';
@@ -76,6 +79,37 @@ describe('Braze device ID', () => {
   afterEach(() => {
     jest.useRealTimers();
     Object.keys(env).forEach(key => delete env[key]);
+  });
+
+  it('does not apply stale attributes after switching users during a permission check', async () => {
+    const result = {status: RESULTS.DENIED, settings: {}};
+    let release!: () => void;
+    const checking = new Promise<void>(started => {
+      jest.mocked(checkNotifications).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            release = () => resolve(result);
+            started();
+          }),
+      );
+    });
+    let current = 'A';
+    const stale = wrapper.identify(
+      'A',
+      {email: 'a@example.com'},
+      () => current === 'A',
+    );
+    await checking;
+    current = 'B';
+    jest.mocked(checkNotifications).mockResolvedValueOnce(result);
+    const traits = {email: 'b@example.com'};
+    await wrapper.identify('B', traits);
+    release();
+    await stale;
+    expect(Braze.setEmail).toHaveBeenCalledTimes(1);
+    expect(Braze.setEmail).toHaveBeenCalledWith(traits.email);
+    await wrapper.identify('B', traits);
+    expect(Braze.changeUser).toHaveBeenCalledTimes(2);
   });
 
   it('returns a canonical UUID and rechecks the SDK on every lookup', async () => {

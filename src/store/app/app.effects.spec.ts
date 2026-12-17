@@ -24,6 +24,9 @@ jest.mock('@braze/react-native-sdk', () => ({
   addListener: jest.fn(),
   Events: {CONTENT_CARDS_UPDATED: 'CONTENT_CARDS_UPDATED'},
   requestContentCardsRefresh: jest.fn(),
+  NotificationSubscriptionTypes: {SUBSCRIBED: 'subscribed'},
+  setEmailNotificationSubscriptionType: jest.fn(),
+  addToSubscriptionGroup: jest.fn(),
 }));
 
 jest.mock('react-native-bootsplash', () => ({hide: jest.fn()}));
@@ -352,6 +355,7 @@ import {
   openExternalUrl,
   openUrlWithInAppBrowser,
   requestNotificationsPermissions,
+  setEmailNotifications,
   startAppInit,
   TOKEN_WALLET_LOOKUP_INTERVAL,
   TOKEN_WALLET_LOOKUP_TIMEOUT,
@@ -1006,6 +1010,23 @@ describe('incomingLink', () => {
       );
     });
   });
+});
+
+it('does not send stale email preferences to a wallet that loads after logout', async () => {
+  const state = makeState();
+  state.BITPAY_ID.user = {livenet: {eid: 'A'}};
+  state.APP.emailNotifications = {accepted: true, email: 'a@example.test'};
+  const wallet = {savePreferences: jest.fn()};
+  const wallets = deferred<(typeof wallet)[]>();
+  (getAllWalletClients as jest.Mock).mockReturnValueOnce(wallets.promise);
+  const dispatch: any = (action: any) =>
+    typeof action === 'function' ? action(dispatch, () => state) : action;
+  dispatch(setEmailNotifications(true, 'a@example.test'));
+  state.BITPAY_ID.user.livenet = null;
+  state.APP.emailNotifications = {accepted: false, email: null};
+  wallets.resolve([wallet]);
+  await flushMicrotasks();
+  expect(wallet.savePreferences).not.toHaveBeenCalled();
 });
 
 describe('movePushNotificationsSubscription', () => {

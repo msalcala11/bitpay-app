@@ -94,6 +94,54 @@ it.each(malformedStates)(
   },
 );
 
+it.each([undefined, 7, '', '  '])(
+  'repairs or skips only rows with invalid symbol %p, preserving pending work',
+  symbol => {
+    const saved = old();
+    const context = saved.contexts.identity;
+    context.pendingRemovals['native:ltc'] = {
+      itemId: 'coin:ltc',
+      selector: {coin: 'ltc'},
+      order: 23,
+    };
+    context.intents['coin:ltc'] = {kind: 'remove', order: 23};
+    const token = {chain: 'eth', tokenAddress: '0xunlisted'};
+    const eth = initialWatchlistState.items[1];
+    const restored = resetLegacyWatchlistState({
+      ...saved,
+      items: [
+        eth,
+        {...btc, symbol, id: selectorKey(token), selector: token},
+        {...btc, symbol},
+      ],
+    });
+    expect(restored.items).toEqual([eth, btc]);
+    expect(restored.contexts).toEqual(saved.contexts);
+    expect(restored.order).toBe(saved.order);
+    expect(restored.priceAlertsEnabled).toBe(false);
+  },
+);
+
+it.each([
+  ['a non-array', {}],
+  ['null', null],
+  ['a missing selector', [null]],
+  ['a partial selector', [{chain: 'eth'}]],
+  ['a numeric coin', [{coin: 4}]],
+])(
+  'discards malformed unresolved data (%s) without losing local edits',
+  (_, unresolved) => {
+    const saved = old();
+    const restored = resetLegacyWatchlistState({
+      ...saved,
+      contexts: {identity: {...emptyAlertContext(), unresolved}},
+    });
+    expect(restored.contexts.identity.unresolved).toEqual([]);
+    expect(restored.items).toEqual(saved.items);
+    expect(restored.order).toBe(saved.order);
+  },
+);
+
 it.each([
   [false, true, false, true],
   [true, false, true, false],

@@ -1132,6 +1132,29 @@ const tickerCatalog = (
   );
 
 describe('permanent contract rows', () => {
+  it('keeps the last good symbol when a token list supplies a blank one', () => {
+    const h = harness();
+    const original = tickerCatalog();
+    const coin = original.fromSelector(tickerEth)!;
+    h.setCatalog(original);
+    h.queue.add(coin);
+    h.setCatalog(
+      buildCoinCatalog(SupportedCurrencyOptions, {
+        tokenDataByAddress: {},
+        tokenOptionsByAddress: {
+          '0xtickereth_e': {
+            name: 'First Token',
+            symbol: '  ',
+            address: tickerEth.tokenAddress,
+            decimals: 18,
+          },
+        },
+      }),
+    );
+    h.queue.catalogChanged();
+    expect(h.state.items.at(-1)).toEqual(coin);
+  });
+
   it('allows a different token with the same ticker and stores no search key or assets', () => {
     const h = harness(),
       c = tickerCatalog();

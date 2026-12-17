@@ -1999,6 +1999,54 @@ describe('incomingData', () => {
     expect(navigationResetSpy).toHaveBeenCalled();
   });
 
+  it.each([
+    ['&success=false', 'failed'],
+    ['', 'failed'],
+    ['&success=true', 'success'],
+  ])(
+    'tracks only successful Simplex buys and always returns to the order (%s)',
+    async (query, status) => {
+      const store = configureTestStore({
+        BUY_CRYPTO: {
+          simplex: {pay123: {payment_id: 'pay123', tradeSource: 'Watchlist'}},
+        },
+      });
+      const track = jest.spyOn(Analytics, 'track');
+      const reset = jest.spyOn(Root.navigationRef, 'reset');
+      try {
+        await store.dispatch(
+          incomingData(`bitpay://simplex?paymentId=pay123${query}`),
+        );
+        expect(store.getState().BUY_CRYPTO.simplex.pay123.status).toBe(status);
+        expect(reset).toHaveBeenCalledWith(
+          expect.objectContaining({
+            routes: expect.arrayContaining([
+              expect.objectContaining({name: 'SimplexSettings'}),
+            ]),
+          }),
+        );
+        const purchases = track.mock.calls.filter(
+          ([name]) => name === 'Purchased Buy Crypto',
+        );
+        if (status === 'success') {
+          expect(purchases).toEqual([
+            [
+              'Purchased Buy Crypto',
+              expect.objectContaining({
+                exchange: 'simplex',
+                source: 'Watchlist',
+              }),
+            ],
+          ]);
+        } else {
+          expect(purchases).toHaveLength(0);
+        }
+      } finally {
+        track.mockRestore();
+      }
+    },
+  );
+
   it('Should handle transak URI with no transakExternalId — logs warn and returns early', async () => {
     const data = 'bitpay://transak?someOtherParam=123';
     const store = configureTestStore({});

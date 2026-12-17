@@ -1,28 +1,37 @@
 import type {WatchlistCoin, WatchlistState} from './watchlist.models';
-import {selectorKey} from './coins';
+import {isPriceAlertSelector, selectorKey} from './coins';
 
 export const watchlistProperties = (state: WatchlistState, key: string) => {
+  // Skip incomplete snapshots instead of reporting misleading counts.
+  const assets: string[] = [];
+  for (const item of state.items) {
+    if (typeof item?.symbol !== 'string' || !item.symbol.trim()) return;
+    assets.push(item.symbol.toLowerCase());
+  }
   const context = state.contexts[key];
   // Restored rules can arrive before their token list. Count each active rule
   // once, including paused alerts, and exclude pending deletions.
   const active = new Set<string>();
   if (context) {
-    const count = (selector: WatchlistCoin['selector']) => {
-      const id = selectorKey(selector);
+    if (!Array.isArray(context.unresolved)) return;
+    const alerts = Object.values(context.alerts).map(entry => entry?.alert);
+    for (const alert of [...alerts, ...context.unresolved]) {
+      if (!isPriceAlertSelector(alert)) return;
+      const id = selectorKey(alert);
       if (!context.pendingRemovals[id]) active.add(id);
-    };
-    for (const entry of Object.values(context.alerts)) count(entry.alert);
-    for (const alert of context.unresolved ?? []) count(alert);
+    }
   }
   return {
-    watchlist_assets: state.items.map(item => item.symbol.toLowerCase()),
-    watchlist_count: state.items.length,
+    watchlist_assets: assets,
+    watchlist_count: assets.length,
     price_alert_count: active.size,
     price_alerts_enabled: state.priceAlertsEnabled,
   };
 };
 
-export type WatchlistProperties = ReturnType<typeof watchlistProperties>;
+export type WatchlistProperties = NonNullable<
+  ReturnType<typeof watchlistProperties>
+>;
 
 // BWS uses the native coin code or the token's market symbol for Triggered.
 // A token list can abbreviate that symbol or omit spaces.

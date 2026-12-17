@@ -39,6 +39,21 @@ export const assetKey = (asset: WatchlistAsset) =>
       ? address(asset.chain.toLowerCase(), asset.tokenAddress)
       : coinSymbol(asset.currencyAbbreviation)
   }`;
+export const isPriceAlertSelector = (
+  value: unknown,
+): value is PriceAlertSelector =>
+  typeof value === 'object' &&
+  value !== null &&
+  !Array.isArray(value) &&
+  ('coin' in value
+    ? typeof value.coin === 'string' && !!value.coin
+    : 'chain' in value &&
+      typeof value.chain === 'string' &&
+      !!value.chain &&
+      'tokenAddress' in value &&
+      typeof value.tokenAddress === 'string' &&
+      !!value.tokenAddress);
+
 export const selectorKey = (selector: PriceAlertSelector) =>
   'coin' in selector
     ? `native:${coinSymbol(selector.coin)}`
@@ -129,6 +144,7 @@ export const buildCoinCatalog = (
       data.tokenDataByAddress[key]?.chain ||
       SUFFIX_CHAIN[key.split('_').pop() || ''];
     if (!CHAIN_ORDER.includes(chain) || !token.address) continue;
+    if (typeof token.symbol !== 'string' || !token.symbol.trim()) continue;
     const asset = {
       currencyAbbreviation: token.symbol.toLowerCase(),
       chain,

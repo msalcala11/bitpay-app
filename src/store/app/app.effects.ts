@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import {shareNative} from '../../utils/share';
 import Braze from '@braze/react-native-sdk';
+import {isAnonymousBrazeEid} from '../../utils/braze';
 import RNBootSplash from 'react-native-bootsplash';
 import InAppReview from 'react-native-in-app-review';
 import InAppBrowser, {
@@ -420,10 +421,7 @@ const initAnalytics = (): Effect<void> => async (dispatch, getState) => {
   await dispatch(Analytics.initialize());
 
   // Create a Braze EID for all users
-  let eid = APP.brazeEid;
-  if (!eid) {
-    eid = dispatch(createBrazeEid());
-  }
+  const eid = getState().APP.brazeEid || dispatch(createBrazeEid());
   logManager.debug('[initAnalytics] Braze EID: ', eid);
   await dispatch(Analytics.identify(eid));
   dispatch(reportVaultMigrationStatus());
@@ -462,6 +460,8 @@ const fetchInitialUserData = (): Effect<void> => async (dispatch, getState) => {
     logManager.info('App is paired with BitPayID, refreshing user data...');
 
     const {errors, data} = await UserApi.fetchInitialUserData(token);
+    const current = getState();
+    if (current.BITPAY_ID.apiToken[current.APP.network] !== token) return;
 
     // handle partial errors
     if (errors) {
@@ -622,12 +622,6 @@ const initializeBrazeContentCards = (): Effect => dispatch => {
     logManager.error(errMsg);
     logManager.error(err instanceof Error ? err.message : JSON.stringify(err));
   }
-};
-
-export const isAnonymousBrazeEid = (str: string): boolean => {
-  const uuidV4Regex =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  return uuidV4Regex.test(str);
 };
 
 const createBrazeEid = (): Effect<string | undefined> => dispatch => {
@@ -1103,8 +1097,10 @@ export const setEmailNotifications =
     const _email = accepted ? email : null;
     dispatch(setEmailNotificationsAccepted(accepted, _email));
 
-    // Subscribe to incoming transaction notifications
+    // Logout or a newer preference can supersede this while wallets load.
+    const preference = getState().APP.emailNotifications;
     getAllWalletClients(keys).then(walletClients => {
+      if (getState().APP.emailNotifications !== preference) return;
       if (accepted && email) {
         const prefs = {
           email,

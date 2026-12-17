@@ -207,8 +207,9 @@ export class BrazeClientWrapper {
   async identify(
     userId: string | undefined,
     attributes?: BrazeUserAttributes,
+    isCurrent: () => boolean = () => true,
   ): Promise<void> {
-    if (!(await this.ensureReady())) {
+    if (!(await this.ensureReady()) || !isCurrent()) {
       return;
     }
 
@@ -225,9 +226,13 @@ export class BrazeClientWrapper {
       // subsequent server-side merge call.
       Braze.requestImmediateDataFlush();
       Braze.changeUser(userId);
+      // The previous identity no longer matches the SDK, even if another
+      // login interrupts this permission check before we apply the traits.
+      this.lastSeenIdentity = {};
       const {status} = await checkNotifications().catch(() => ({
         status: null,
       }));
+      if (!isCurrent()) return;
       const normalized = status?.toLowerCase?.();
       const granted =
         normalized === RESULTS.GRANTED || normalized === RESULTS.LIMITED;
@@ -237,6 +242,7 @@ export class BrazeClientWrapper {
 
         if (Platform.OS === 'ios') {
           await NativeModules.PushPermissionManager.askForPermission();
+          if (!isCurrent()) return;
         }
       }
     }

@@ -1,5 +1,7 @@
 import {watchlistProperties} from './watchlist.analytics';
 import {Analytics} from '../analytics/analytics.effects';
+import {selectMixpanelEid} from '../app/app.selectors';
+import {APP_ANALYTICS_ENABLED} from '../../constants/config';
 import {useEffect} from 'react';
 import {AppState} from 'react-native';
 import {checkNotifications, RESULTS} from 'react-native-permissions';
@@ -25,6 +27,7 @@ export const useWatchlistLifecycle = () => {
     let disposed = false;
     let fingerprint = '';
     let profileState: RootState['WATCHLIST'] | undefined;
+    let profileEid: string | undefined;
     const refresh = async () => {
       void dispatch(seedDefaultWatchlist());
       const previous = store.getState().WATCHLIST.permissionAllowed;
@@ -56,7 +59,8 @@ export const useWatchlistLifecycle = () => {
       }
     };
     const changed = () => {
-      const {APP, WATCHLIST} = store.getState();
+      const state = store.getState();
+      const {APP, WATCHLIST} = state;
       const pub = APP.identity[APP.network]?.pub;
       const context = pub ? priceAlertsContextKey(pub) : '';
       const next = JSON.stringify([
@@ -68,14 +72,20 @@ export const useWatchlistLifecycle = () => {
         WATCHLIST.priceAlertsEnabled,
         APP.defaultAltCurrency.isoCode,
       ]);
-      if (WATCHLIST !== profileState || next !== fingerprint) {
+      const eid =
+        APP_ANALYTICS_ENABLED && APP.appWasInit && context
+          ? selectMixpanelEid(state)
+          : undefined;
+      if (
+        eid !== profileEid ||
+        (eid && (WATCHLIST !== profileState || next !== fingerprint))
+      ) {
+        profileEid = eid;
         profileState = WATCHLIST;
-        if (APP.appWasInit && context && APP.brazeEid) {
-          Analytics.watchlistProfile(
-            APP.brazeEid,
-            watchlistProperties(WATCHLIST, context),
-          );
-        }
+        Analytics.watchlistProfile(
+          eid,
+          eid ? watchlistProperties(WATCHLIST, context) : undefined,
+        );
       }
       if (next === fingerprint) {
         return;
