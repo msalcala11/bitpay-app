@@ -183,3 +183,86 @@ it('shares a full request across mounts and keeps the last good snapshot while o
     jest.useRealTimers();
   }
 });
+
+it('retries a failed snapshot write even if the next native check confirms the same version', async () => {
+  jest.useFakeTimers();
+  try {
+    const old = {updatedAt: 10, assets: full};
+    const newer = {...full, 'native:btc': {...btc, marketCapUsd: 300}};
+    const native = {updatedAt: 20, assets: {'native:btc': newer['native:btc']}};
+    mockDisk.set(endpoint, JSON.stringify(old));
+    mockWrite.mockImplementationOnce(() => {
+      throw new Error('MMKV write failed');
+    });
+    get
+      .mockResolvedValueOnce({data: native})
+      .mockResolvedValueOnce({data: {updatedAt: 20, assets: newer}})
+      .mockResolvedValueOnce({data: native});
+
+    const session = restart();
+    expect(await session.fetchAssetMetadata('all')).toBe(newer);
+    expect(mockDisk.get(endpoint)).toBe(JSON.stringify(old));
+    jest.advanceTimersByTime(300001);
+    expect(await session.fetchAssetMetadata('all')).toBe(newer);
+    expect(await restart().fetchAssetMetadata('all')).toEqual(newer);
+    expect(get).toHaveBeenCalledTimes(3);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('revalidates a disk snapshot whose version disagrees with its last freshness check', async () => {
+  get.mockResolvedValueOnce({data: {updatedAt: 20, assets: full}});
+  await restart().loadCoinMarkets();
+  mockDisk.set(
+    endpoint,
+    JSON.stringify({updatedAt: 10, assets: {'native:btc': btc}}),
+  );
+  get
+    .mockResolvedValueOnce({data: {updatedAt: 20, assets: {'native:btc': btc}}})
+    .mockResolvedValueOnce({data: {updatedAt: 20, assets: full}});
+  expect(await restart().fetchAssetMetadata('all')).toEqual(full);
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+it.each([10, 15, undefined])(
+  'retries a full snapshot at version %s after seeing a newer native version',
+  async updatedAt => {
+    mockDisk.set(endpoint, JSON.stringify({updatedAt: 10, assets: full}));
+    const session = restart();
+    const native = {updatedAt: 20, assets: {'native:btc': btc}};
+    const saved = session.cachedAssetMetadata();
+    get
+      .mockResolvedValueOnce({data: native})
+      .mockResolvedValueOnce({data: {updatedAt, assets: {'native:btc': btc}}})
+      .mockResolvedValueOnce({data: native})
+      .mockResolvedValueOnce({data: {updatedAt: 21, assets: full}});
+    expect(await session.fetchAssetMetadata('all')).toBe(saved);
+    expect(mockWrite).not.toHaveBeenCalled();
+    expect(await session.fetchAssetMetadata('all')).toBe(full);
+    expect(get).toHaveBeenCalledTimes(4);
+  },
+);
+
+it('respects the native version observed during initial seeding before the full request', async () => {
+  const session = restart();
+  const native = {updatedAt: 20, assets: {'native:btc': btc}};
+  get
+    .mockResolvedValueOnce({data: native})
+    .mockResolvedValueOnce({data: {updatedAt: 10, assets: full}})
+    .mockResolvedValueOnce({data: {updatedAt: 20, assets: full}});
+  expect(await session.fetchAssetMetadata('native')).toBe(native.assets);
+  expect(await session.fetchAssetMetadata('all')).toBeUndefined();
+  expect(mockWrite).not.toHaveBeenCalled();
+  expect(await session.fetchAssetMetadata('all')).toBe(full);
+});
+
+it('seeds native defaults offline even if the request starts before deferred hydration', async () => {
+  mockDisk.set(endpoint, JSON.stringify({updatedAt: 10, assets: full}));
+  get.mockRejectedValue(new Error('offline'));
+  const session = restart();
+  const seed = session.fetchAssetMetadata('native');
+  await session.loadCoinMarkets();
+  expect((await seed)?.['native:btc']).toEqual(btc);
+  expect(mockWrite).not.toHaveBeenCalled();
+});

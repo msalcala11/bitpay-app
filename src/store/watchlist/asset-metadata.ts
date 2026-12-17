@@ -16,7 +16,7 @@ export type AssetMetadata = Record<
 >;
 
 const url = `${BASE_MARKET_DATA_URL}/v1/assetmetadata/`;
-const checkedAtKey = url + ':checkedAt';
+const validationKey = url + ':validation';
 const cacheMs = 5 * 60 * 1000;
 type Snapshot = {assets: AssetMetadata; updatedAt?: number};
 let storage: MMKV | undefined;
@@ -24,6 +24,8 @@ const marketStorage = () =>
   (storage ??= new MMKV({id: 'bitpay.asset-metadata.v1'}));
 let hydrated = false;
 let cached: Snapshot | undefined;
+let diskVersion: number | undefined;
+let latestVersion: number | undefined;
 let checkedAt = 0;
 let pending: Promise<AssetMetadata | undefined> | undefined;
 
@@ -47,10 +49,22 @@ const validSnapshot = (data: Snapshot | undefined): data is Snapshot => {
   );
 };
 
+// Native seeding and the full catalog can finish in either order.
+function observeVersion({updatedAt}: Snapshot) {
+  if (
+    updatedAt !== undefined &&
+    (latestVersion === undefined || updatedAt > latestVersion)
+  )
+    latestVersion = updatedAt;
+}
+
 async function requestMetadata(path: string) {
   try {
     const {data} = await axios.get<Snapshot>(path, {timeout: 10000});
-    if (validSnapshot(data)) return data;
+    if (validSnapshot(data)) {
+      observeVersion(data);
+      return data;
+    }
   } catch {
     // A cold or older BWS can still serve the verified token lists.
   }
@@ -61,11 +75,21 @@ export const cachedAssetMetadata = () => {
   if (!hydrated) {
     hydrated = true;
     try {
-      const raw = marketStorage().getString(url);
+      const disk = marketStorage();
+      const raw = disk.getString(url);
       const snapshot = raw && JSON.parse(raw);
       if (validSnapshot(snapshot)) {
         cached = snapshot;
-        checkedAt = marketStorage().getNumber(checkedAtKey) ?? 0;
+        observeVersion(snapshot);
+        diskVersion = snapshot.updatedAt;
+        const stamp = disk.getString(validationKey);
+        const validation = stamp && JSON.parse(stamp);
+        if (
+          diskVersion !== undefined &&
+          validation?.updatedAt === diskVersion &&
+          Number.isFinite(validation.checkedAt)
+        )
+          checkedAt = validation.checkedAt;
       }
     } catch {
       // An unreadable cache must not prevent a network refresh.
@@ -85,22 +109,23 @@ async function refreshMetadata() {
   }
 
   const next = current ?? (await requestMetadata(url));
-  if (!next) return cached?.assets;
-  if (
-    cached?.updatedAt !== undefined &&
-    next.updatedAt !== undefined &&
-    next.updatedAt < cached.updatedAt
-  ) {
-    return cached.assets;
-  }
-  const changed =
-    next.updatedAt === undefined || next.updatedAt !== cached?.updatedAt;
-  if (changed) cached = next;
+  if (!next || next.updatedAt !== latestVersion) return cached?.assets;
+  if (next.updatedAt === undefined || next.updatedAt !== cached?.updatedAt)
+    cached = next;
   checkedAt = Date.now();
   try {
     const disk = marketStorage();
-    if (changed) disk.set(url, JSON.stringify(next));
-    disk.set(checkedAtKey, checkedAt);
+    // Retry failed writes even when the server confirms the in-memory version.
+    const changed =
+      next.updatedAt === undefined || next.updatedAt !== diskVersion;
+    if (changed) {
+      disk.set(url, JSON.stringify(next));
+      diskVersion = next.updatedAt;
+    }
+    disk.set(
+      validationKey,
+      JSON.stringify({updatedAt: diskVersion, checkedAt}),
+    );
     // MMKV reserves several times the snapshot size on large writes.
     if (changed) disk.trim();
   } catch {
@@ -112,10 +137,20 @@ async function refreshMetadata() {
 export const fetchAssetMetadata = async (scope: 'native' | 'all') => {
   if (scope === 'all') cachedAssetMetadata();
   const age = Date.now() - checkedAt;
-  if (cached && checkedAt > 0 && age >= 0 && age < cacheMs)
+  if (
+    cached &&
+    cached.updatedAt === latestVersion &&
+    checkedAt > 0 &&
+    age >= 0 &&
+    age < cacheMs
+  )
     return cached.assets;
-  if (scope === 'native')
-    return (await requestMetadata(url + '?scope=native'))?.assets;
+  if (scope === 'native') {
+    const native = await requestMetadata(url + '?scope=native');
+    return native && native.updatedAt === latestVersion
+      ? native.assets
+      : cachedAssetMetadata();
+  }
 
   pending ??= refreshMetadata().finally(() => {
     pending = undefined;
