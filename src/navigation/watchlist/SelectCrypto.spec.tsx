@@ -79,8 +79,36 @@ beforeEach(() => {
   tokenManager.clear();
 });
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.clearAllTimers();
   jest.useRealTimers();
+});
+
+it('keeps the picker below the safe area when opened and reopened', () => {
+  const insets = jest
+    .spyOn(
+      jest.requireMock('react-native-safe-area-context'),
+      'useSafeAreaInsets',
+    )
+    .mockReturnValue({top: 62, left: 0, right: 0, bottom: 34});
+  const first = render(<SelectCrypto />);
+  expect(first.toJSON()).toHaveProperty('props.style.paddingTop', 62);
+  fireEvent.press(first.getByLabelText('Close'));
+  first.unmount();
+
+  const reopened = render(<SelectCrypto />);
+  expect(reopened.toJSON()).toHaveProperty('props.style.paddingTop', 62);
+  insets.mockReturnValue({top: 0, left: 62, right: 62, bottom: 21});
+  reopened.rerender(<SelectCrypto />);
+  expect(reopened.toJSON()).toHaveProperty(
+    'props.style',
+    expect.objectContaining({
+      paddingTop: 0,
+      paddingLeft: 62,
+      paddingRight: 62,
+      paddingBottom: 21,
+    }),
+  );
 });
 
 it('renders a modal title and close control, with ticker-safe search input', () => {

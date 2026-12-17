@@ -6,8 +6,8 @@ import React, {
   useSyncExternalStore,
   useRef,
 } from 'react';
-import {FlatList, Platform, SafeAreaView, View} from 'react-native';
-import {SafeAreaView as ContextSafeAreaView} from 'react-native-safe-area-context';
+import {FlatList, View} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {StackActions, useNavigation} from '@react-navigation/native';
 import {useTranslation} from 'react-i18next';
 import {useTheme} from '../../contexts';
@@ -38,12 +38,11 @@ import {
 
 const EMPTY: [] = [];
 const ignoreResults = () => {};
-// Match GlobalSelect's UIKit safe-area handling inside an iOS modal.
-const ModalSafeArea =
-  Platform.OS === 'ios' ? SafeAreaView : ContextSafeAreaView;
+
 export default function SelectCrypto() {
   const {t} = useTranslation();
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const dispatch = useAppDispatch();
   const catalog = useSyncExternalStore(subscribeCoinCatalog, getCoinCatalog);
@@ -87,7 +86,15 @@ export default function SelectCrypto() {
     void dispatch(startGetRates({force: true}));
   };
   return (
-    <ModalSafeArea style={{flex: 1, backgroundColor: theme.colors.background}}>
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: theme.colors.background,
+        paddingTop: insets.top,
+        paddingBottom: insets.bottom,
+        paddingLeft: insets.left,
+        paddingRight: insets.right,
+      }}>
       <View
         style={{height: 50, marginHorizontal: 10, justifyContent: 'center'}}>
         <View
@@ -228,6 +235,6 @@ export default function SelectCrypto() {
           }}
         />
       </View>
-    </ModalSafeArea>
+    </View>
   );
 }
