@@ -4,10 +4,10 @@ import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
   DEFAULT_WATCHLIST,
   buildCoinCatalog,
+  isPriceAlertSelector,
   watchlistCoin,
   watchlistId,
 } from './coins';
-import type {PriceAlertSelector} from '../../api/price-alerts/price-alerts.types';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import type {
   AlertContextState,
@@ -35,14 +35,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const validId = (id: unknown): id is string =>
   typeof id === 'string' && (id.startsWith('coin:') || id.startsWith('token:'));
-const validSelector = (value: unknown): value is PriceAlertSelector =>
-  isRecord(value) &&
-  ('coin' in value
-    ? typeof value.coin === 'string' && !!value.coin
-    : typeof value.chain === 'string' &&
-      !!value.chain &&
-      typeof value.tokenAddress === 'string' &&
-      !!value.tokenAddress);
 
 // Re-key ticker-based rows and each identity's queued work using their stored
 // contracts. This must work before the token catalog or market metadata loads.
@@ -66,7 +58,13 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
   const items: WatchlistCoin[] = [];
   let changed = false;
   for (const item of saved.items) {
-    if (!isRecord(item) || !validId(item.id) || !validSelector(item.selector))
+    if (
+      !isRecord(item) ||
+      !validId(item.id) ||
+      !isPriceAlertSelector(item.selector) ||
+      typeof item.symbol !== 'string' ||
+      !item.symbol.trim()
+    )
       return fresh();
     const id = watchlistId(item.selector);
     changed ||= item.id !== id;
@@ -85,14 +83,24 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
       return fresh();
     const current = value as unknown as AlertContextState;
     const ids = new Map(rows);
+    // Unresolved rules can be restored by the next list response. Keep the
+    // user's rows, other rules and queued work if one selector is malformed.
+    const unresolved = Array.isArray(current.unresolved)
+      ? current.unresolved.filter(isPriceAlertSelector)
+      : [];
+    changed ||=
+      !Array.isArray(current.unresolved) ||
+      unresolved.length !== current.unresolved.length;
     const next: AlertContextState = {
       ...current,
+      unresolved,
       alerts: {},
       intents: {},
       pendingRemovals: {},
     };
     for (const [oldId, entry] of Object.entries(current.alerts)) {
-      if (!validId(oldId) || !validSelector(entry?.alert)) return fresh();
+      if (!validId(oldId) || !isPriceAlertSelector(entry?.alert))
+        return fresh();
       const id = watchlistId(entry.alert);
       ids.set(oldId, id);
       changed ||= oldId !== id;
@@ -101,7 +109,7 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
     for (const [keyForRemoval, removal] of Object.entries(
       current.pendingRemovals,
     )) {
-      if (!validId(removal?.itemId) || !validSelector(removal.selector))
+      if (!validId(removal?.itemId) || !isPriceAlertSelector(removal.selector))
         return fresh();
       const itemId = watchlistId(removal.selector);
       // The old queue could schedule a duplicate cleanup solely because two

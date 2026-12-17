@@ -2756,32 +2756,34 @@ const handleSimplexUri =
         }),
       );
 
-      const {BUY_CRYPTO} = getState();
-      const order = BUY_CRYPTO.simplex[paymentId];
+      if (success === 'true') {
+        const {BUY_CRYPTO} = getState();
+        const order = BUY_CRYPTO.simplex[paymentId];
 
-      dispatch(
-        Analytics.track('Purchased Buy Crypto', {
-          ...tradeSourceProperties(order?.tradeSource),
-          exchange: 'simplex',
-          fiatAmount: order?.fiat_total_amount || '',
-          feeAmount:
-            (order?.fiat_total_amount &&
-              order?.fiat_base_amount &&
-              Number(order.fiat_total_amount) -
-                Number(order.fiat_base_amount)) ||
-            '',
-          fiatCurrency: order?.fiat_total_amount_currency || '',
-          coin: order?.coin?.toLowerCase() || '',
-          chain: order?.chain?.toLowerCase() || '',
-          cryptoAmount: order?.crypto_amount || '',
-          paymentMethod: order?.payment_method || '',
-          exchangeRate:
-            (order?.crypto_amount &&
-              order?.fiat_base_amount &&
-              Number(order.fiat_base_amount) / Number(order.crypto_amount)) ||
-            '',
-        }),
-      );
+        dispatch(
+          Analytics.track('Purchased Buy Crypto', {
+            ...tradeSourceProperties(order?.tradeSource),
+            exchange: 'simplex',
+            fiatAmount: order?.fiat_total_amount || '',
+            feeAmount:
+              (order?.fiat_total_amount &&
+                order?.fiat_base_amount &&
+                Number(order.fiat_total_amount) -
+                  Number(order.fiat_base_amount)) ||
+              '',
+            fiatCurrency: order?.fiat_total_amount_currency || '',
+            coin: order?.coin?.toLowerCase() || '',
+            chain: order?.chain?.toLowerCase() || '',
+            cryptoAmount: order?.crypto_amount || '',
+            paymentMethod: order?.payment_method || '',
+            exchangeRate:
+              (order?.crypto_amount &&
+                order?.fiat_base_amount &&
+                Number(order.fiat_base_amount) / Number(order.crypto_amount)) ||
+              '',
+          }),
+        );
+      }
 
       navigationRef.reset({
         index: 2,

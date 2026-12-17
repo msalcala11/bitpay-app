@@ -6,12 +6,11 @@ import {
 import UserApi from '../../api/user';
 import {BasicUserInfo, InitialUserData} from '../../api/user/user.types';
 import {Network} from '../../constants';
-import {MixpanelWrapper} from '../../lib/Mixpanel';
+import {isAnonymousBrazeEid} from '../../utils/braze';
 import {isAxiosError, isRateLimitError} from '../../utils/axios';
 import {generateSalt, hashPassword} from '../../utils/password';
 import {Analytics} from '../analytics/analytics.effects';
 import {
-  isAnonymousBrazeEid,
   movePushNotificationsSubscription,
   setEmailNotifications,
   submitDeviceEvent,
@@ -757,7 +756,7 @@ export const startDisconnectBitPayId =
     }
 
     try {
-      await MixpanelWrapper.reset();
+      await Analytics.resetIdentity();
     } catch (err: any) {
       const errMsg = err instanceof Error ? err.message : JSON.stringify(err);
       logManager.debug(

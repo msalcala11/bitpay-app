@@ -41,7 +41,14 @@ const profile = {
   price_alert_count: 0,
   price_alerts_enabled: true,
 };
-const identify = (id: string) => (Analytics.identify(id) as any)();
+const identify = (id: string, paired = true) =>
+  (Analytics.identify(id) as any)(jest.fn(), () => ({
+    APP: {network: 'livenet', brazeEid: id},
+    BITPAY_ID: {
+      user: {livenet: paired ? {eid: id} : null},
+      apiToken: {livenet: paired ? 'token' : null},
+    },
+  }));
 beforeAll(async () => {
   await (Analytics.initialize() as any)(jest.fn());
 });
@@ -95,6 +102,56 @@ it('ignores a stale identify completing after another user was identified', asyn
   expect(mockSet).not.toHaveBeenCalled();
   Analytics.watchlistProfile('B', profile);
   expect(mockSet).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the push identity on a logged-out launch without identifying the previous Mixpanel user', async () => {
+  await identify('previous', false);
+  expect(BrazeWrapper.identify).toHaveBeenCalledWith(
+    'previous',
+    undefined,
+    expect.any(Function),
+  );
+  expect(mockIdentify).not.toHaveBeenCalled();
+  const anonymous = '7b0be6d3-ff64-49eb-a541-0fc671453121';
+  await identify(anonymous, false);
+  expect(mockIdentify).toHaveBeenCalledWith(anonymous);
+});
+
+it('ignores identification still waiting for Braze when accounts switch', async () => {
+  let release!: () => void;
+  jest.mocked(BrazeWrapper.identify).mockReturnValueOnce(
+    new Promise<void>(resolve => {
+      release = resolve;
+    }),
+  );
+  const stale = identify('A');
+  await identify('B');
+  release();
+  await stale;
+  Analytics.watchlistProfile('B', profile);
+  expect(mockIdentify.mock.calls).toEqual([['B']]);
+  expect(mockSet).toHaveBeenCalledWith(profile);
+});
+
+it('invalidates pending Braze identification and the cached profile on logout', async () => {
+  let release!: () => void;
+  jest.mocked(BrazeWrapper.identify).mockReturnValueOnce(
+    new Promise<void>(resolve => {
+      release = resolve;
+    }),
+  );
+  Analytics.watchlistProfile('A', profile);
+  const stale = identify('A');
+  const isCurrent = jest.mocked(BrazeWrapper.identify).mock.calls[0][2]!;
+  expect(isCurrent()).toBe(true);
+  await Analytics.resetIdentity();
+  expect(isCurrent()).toBe(false);
+  release();
+  await stale;
+  expect(mockIdentify).not.toHaveBeenCalled();
+  expect(mockSet).not.toHaveBeenCalled();
+  await identify('A');
+  expect(mockSet).not.toHaveBeenCalled();
 });
 
 it('contains SDK failures and lets the next profile write retry', async () => {

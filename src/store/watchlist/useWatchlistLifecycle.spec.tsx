@@ -55,6 +55,7 @@ jest.mock('./coin-registry', () => ({
 jest.mock('../../constants/config', () => ({
   ...jest.requireActual('../../constants/config'),
   BASE_PRICE_ALERTS_URL: 'https://test.example',
+  APP_ANALYTICS_ENABLED: true,
 }));
 jest.mock('../../api/price-alerts', () => ({
   ...jest.requireActual('../../api/price-alerts'),
@@ -99,6 +100,10 @@ beforeEach(() => {
       brazeEid: 'A',
       notificationsAccepted: true,
       defaultAltCurrency: {isoCode: 'USD'},
+    },
+    BITPAY_ID: {
+      user: {livenet: {eid: 'A'}},
+      apiToken: {livenet: 'token-A'},
     },
     WATCHLIST: {
       ...initialWatchlistState,
@@ -329,6 +334,92 @@ it('retries a failed initial permission check on the next foreground', async () 
   });
   expect(checkNotifications).toHaveBeenCalledTimes(2);
   expect(mockState.WATCHLIST.permissionAllowed).toBe(true);
+});
+
+describe('Watchlist profile ownership', () => {
+  beforeEach(() => {
+    jest.mocked(checkNotifications).mockResolvedValue({
+      status: RESULTS.GRANTED,
+      settings: {},
+    });
+  });
+
+  it('keeps the local list across logout and publishes the latest edits only after logging back in', async () => {
+    const profile = jest.spyOn(Analytics, 'watchlistProfile');
+    mockState.WATCHLIST.items = [btc];
+    render(<LifecycleProbe />);
+    await act(tick);
+    expect(profile).toHaveBeenCalledWith('A', expect.anything());
+    profile.mockClear();
+
+    const account = mockState.BITPAY_ID;
+    mockState.BITPAY_ID = {user: {livenet: null}, apiToken: {livenet: null}};
+    publish();
+    expect(mockState.WATCHLIST.items).toEqual([btc]);
+    mockStore.dispatch(updateWatchlist({...mockState.WATCHLIST, items: []}));
+    expect(profile).not.toHaveBeenCalledWith('A', expect.anything());
+
+    // The retained push EID and the local list don't change on re-login.
+    mockState.BITPAY_ID = account;
+    publish();
+    expect(profile).toHaveBeenLastCalledWith(
+      'A',
+      expect.objectContaining({
+        watchlist_assets: [],
+        watchlist_count: 0,
+      }),
+    );
+  });
+
+  it.each([
+    ['logged out', null, null],
+    ['switching accounts', {eid: 'B'}, 'token-B'],
+    ['missing pairing token', {eid: 'A'}, null],
+  ])(
+    'does not publish to the retained EID on launch when %s',
+    async (_, user, token) => {
+      mockState.BITPAY_ID = {user: {livenet: user}, apiToken: {livenet: token}};
+      const profile = jest.spyOn(Analytics, 'watchlistProfile');
+      render(<LifecycleProbe />);
+      await act(tick);
+      expect(profile).not.toHaveBeenCalledWith('A', expect.anything());
+      expect(mockApi.list).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['symbol', 'unresolved'])(
+    'continues startup without publishing an invalid %s snapshot',
+    async field => {
+      const profile = jest.spyOn(Analytics, 'watchlistProfile');
+      if (field === 'symbol') {
+        mockState.WATCHLIST.items = [{...btc, symbol: 123}];
+      } else {
+        mockState.WATCHLIST.contexts[priceAlertsContextKey('aa')].unresolved = [
+          {},
+        ];
+      }
+      const response = pending();
+      mockApi.list.mockReturnValueOnce(response.promise);
+      render(<LifecycleProbe />);
+      await act(tick);
+      expect(mockApi.list).toHaveBeenCalledTimes(1);
+      expect(profile).not.toHaveBeenCalledWith('A', expect.anything());
+      await act(async () => {
+        response.resolve({registration: mockAcknowledged, alerts: []});
+        await tick();
+      });
+    },
+  );
+
+  it('still publishes to a device-generated anonymous EID', async () => {
+    const anonymous = '7b0be6d3-ff64-49eb-a541-0fc671453121';
+    mockState.APP.brazeEid = anonymous;
+    mockState.BITPAY_ID = {user: {livenet: null}, apiToken: {livenet: null}};
+    const profile = jest.spyOn(Analytics, 'watchlistProfile');
+    render(<LifecycleProbe />);
+    await act(tick);
+    expect(profile).toHaveBeenCalledWith(anonymous, expect.anything());
+  });
 });
 
 it('updates the active user’s ordered Watchlist and alert properties after hydration and changes', async () => {

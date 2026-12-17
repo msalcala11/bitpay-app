@@ -13,6 +13,7 @@
  */
 
 import configureTestStore from '@test/store';
+import {initialWatchlistState} from '../watchlist/watchlist.reducer';
 import {clearAllCookiesEverywhere} from '../../utils/cookieAuth';
 import {Network} from '../../constants';
 import {BitPayIdActionTypes} from './bitpay-id.types';
@@ -56,11 +57,9 @@ jest.mock('../../managers/CloudflareChallengeManager', () => ({
   },
 }));
 
-jest.mock('../../lib/Mixpanel', () => ({
-  MixpanelWrapper: {
-    reset: jest.fn(() => Promise.resolve()),
-    identify: jest.fn(() => Promise.resolve()),
-  },
+jest.mock('../../utils/braze', () => ({
+  ...jest.requireActual('../../utils/braze'),
+  isAnonymousBrazeEid: jest.fn(() => false),
 }));
 
 jest.mock('../../lib/Braze', () => ({
@@ -75,13 +74,13 @@ jest.mock('../analytics/analytics.effects', () => ({
   Analytics: {
     track: jest.fn(() => ({type: 'ANALYTICS/TRACK'})),
     identify: jest.fn(() => () => Promise.resolve()),
+    resetIdentity: jest.fn(),
     startMergingUser: jest.fn(),
     endMergingUser: jest.fn(),
   },
 }));
 
 jest.mock('../app/app.effects', () => ({
-  isAnonymousBrazeEid: jest.fn(() => false),
   movePushNotificationsSubscription: jest.fn(() => () => Promise.resolve()),
   setEmailNotifications: jest.fn(() => ({type: 'APP/SET_EMAIL_NOTIFICATIONS'})),
   submitDeviceEvent: jest.fn(() => () => Promise.resolve()),
@@ -149,10 +148,8 @@ import {getPasskeyStatus, signInWithPasskey} from '../../utils/passkey';
 import {CloudflareChallengeError} from '../../utils/cloudflare';
 import {cloudflareChallengeManager} from '../../managers/CloudflareChallengeManager';
 import * as helperMethods from '../../utils/helper-methods';
-import {
-  isAnonymousBrazeEid,
-  movePushNotificationsSubscription,
-} from '../app/app.effects';
+import {isAnonymousBrazeEid} from '../../utils/braze';
+import {movePushNotificationsSubscription} from '../app/app.effects';
 import {Analytics} from '../analytics/analytics.effects';
 
 const MockAuthApi = AuthApi as jest.Mocked<typeof AuthApi>;
@@ -833,7 +830,7 @@ describe('startDisconnectBitPayId', () => {
     expect(store.getState().BITPAY_ID.user[Network.mainnet]).toBeNull();
   });
 
-  it('keeps the Braze EID and its push subscriptions on logout', async () => {
+  it('resets analytics but keeps the device Watchlist, Braze EID and push subscriptions on logout', async () => {
     (MockAuthApi.fetchSession as jest.Mock)
       .mockResolvedValueOnce(
         makeSession({isAuthenticated: true, csrfToken: 'valid-csrf'}),
@@ -841,9 +838,16 @@ describe('startDisconnectBitPayId', () => {
       .mockResolvedValueOnce(makeSession());
     (MockAuthApi.logout as jest.Mock).mockResolvedValueOnce({});
 
+    const watchlist = {
+      ...initialWatchlistState,
+      items: initialWatchlistState.items.slice(2, 5).reverse(),
+      priceAlertsEnabled: false,
+    };
     const store = configureTestStore({
+      WATCHLIST: watchlist,
       BITPAY_ID: {
         session: makeSession(),
+        user: {[Network.mainnet]: makeUser({eid: 'bitpay-id-eid'})},
         apiToken: {[Network.mainnet]: 'token-abc'},
       },
       APP: {
@@ -855,6 +859,9 @@ describe('startDisconnectBitPayId', () => {
     });
     await store.dispatch(startDisconnectBitPayId());
 
+    expect(store.getState().BITPAY_ID.user[Network.mainnet]).toBeNull();
+    expect(store.getState().WATCHLIST).toBe(watchlist);
+    expect(Analytics.resetIdentity).toHaveBeenCalledTimes(1);
     expect(store.getState().APP.brazeEid).toBe('bitpay-id-eid');
     expect(MockMovePushNotificationsSubscription).not.toHaveBeenCalled();
   });

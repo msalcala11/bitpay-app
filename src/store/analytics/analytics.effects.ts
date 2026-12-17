@@ -1,5 +1,6 @@
 import {type WatchlistProperties} from '../watchlist/watchlist.analytics';
 import {Effect} from '..';
+import {selectMixpanelEid} from '../app/app.selectors';
 import {check, request, RESULTS, PERMISSIONS} from 'react-native-permissions';
 import {APP_ANALYTICS_ENABLED} from '../../constants/config';
 import {BrazeWrapper} from '../../lib/Braze';
@@ -45,6 +46,7 @@ export const Analytics = (() => {
   let _isInitialized = false;
   let _initPromise: Promise<void> | null = null;
   let _isMergingUser = false;
+  let identityVersion = 0;
   let profile: {eid: string; properties: WatchlistProperties} | undefined;
 
   const syncProfile = () => {
@@ -126,19 +128,31 @@ export const Analytics = (() => {
         userEid: string | undefined,
         traits?: Record<string, any> | undefined,
       ): Effect<Promise<void>> =>
-      async () => {
-        await BrazeWrapper.identify(userEid, traits);
+      async (_, getState) => {
+        // An account change can finish while Braze awaits native permissions.
+        const version = ++identityVersion;
+        const isCurrent = () => version === identityVersion;
+        await BrazeWrapper.identify(userEid, traits, isCurrent);
+        if (!isCurrent() || userEid !== selectMixpanelEid(getState())) {
+          return;
+        }
         await MixpanelWrapper.identify(userEid);
-        syncProfile();
+        if (isCurrent()) syncProfile();
       },
+
+    resetIdentity: () => {
+      identityVersion++;
+      profile = undefined;
+      return MixpanelWrapper.reset();
+    },
 
     // Keep just the latest snapshot while identification or account merging is in flight.
     watchlistProfile: (
       eid: string | undefined,
-      properties: WatchlistProperties,
+      properties?: WatchlistProperties,
     ) => {
       if (!APP_ANALYTICS_ENABLED) return;
-      profile = eid ? {eid, properties} : undefined;
+      profile = eid && properties ? {eid, properties} : undefined;
       syncProfile();
     },
 

@@ -43,6 +43,11 @@ const malformedStates: Array<[string, unknown]> = [
   ['row is null', {...validSavedState, items: [null]}],
   ['row id is a number', {...validSavedState, items: [{id: 3}]}],
   ['sparse items', {...validSavedState, items: new Array(1)}],
+  ['row has no symbol', {...validSavedState, items: [without(btc, 'symbol')]}],
+  [
+    'row has a numeric symbol',
+    {...validSavedState, items: [{...btc, symbol: 7}]},
+  ],
   ['contexts missing', without(validSavedState, 'contexts')],
   ['contexts is an array', {...validSavedState, contexts: []}],
   ['contexts is a primitive', {...validSavedState, contexts: 'bad'}],
@@ -91,6 +96,26 @@ it.each(malformedStates)(
     expect(restored).not.toBe(initialWatchlistState);
     expect(restored!.items).not.toBe(initialWatchlistState.items);
     expect(restored!.contexts).not.toBe(initialWatchlistState.contexts);
+  },
+);
+
+it.each([
+  ['a non-array', {}],
+  ['null', null],
+  ['a missing selector', [null]],
+  ['a partial selector', [{chain: 'eth'}]],
+  ['a numeric coin', [{coin: 4}]],
+])(
+  'discards malformed unresolved data (%s) without losing local edits',
+  (_, unresolved) => {
+    const saved = old();
+    const restored = resetLegacyWatchlistState({
+      ...saved,
+      contexts: {identity: {...emptyAlertContext(), unresolved}},
+    });
+    expect(restored.contexts.identity.unresolved).toEqual([]);
+    expect(restored.items).toEqual(saved.items);
+    expect(restored.order).toBe(saved.order);
   },
 );
 
