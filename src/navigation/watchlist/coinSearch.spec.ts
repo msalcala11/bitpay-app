@@ -43,7 +43,7 @@ const catalog = buildCoinCatalog(
   assets,
 );
 const coins = orderByMarketCap(catalog.coins, assets);
-const rows = indexWatchlistCoins(coins, [], catalog.groupKey);
+const rows = indexWatchlistCoins(catalog, []);
 const find = (name: string) => coins.find(coin => coin.name === name)!;
 
 it('orders the verified catalog using exact selectors and keeps unmapped and unpriced coins', () => {
@@ -76,11 +76,10 @@ it('retains verified assets and puts known stablecoins last without BWS metadata
 });
 
 it('hides watched assets in browse and includes them in case- and whitespace-insensitive search', () => {
-  const watched = indexWatchlistCoins(
-    coins,
-    [find('Meta Coin'), catalog.fromSelector({coin: 'btc'})!],
-    catalog.groupKey,
-  );
+  const watched = indexWatchlistCoins(catalog, [
+    catalog.fromSelector({chain: 'matic', tokenAddress: '0xdef'})!,
+    catalog.fromSelector({coin: 'btc'})!,
+  ]);
   const browse = searchWatchlistCoins(watched, '  ');
   expect(browse.map(({coin}) => coin.name)).toContain('Another');
   expect(
@@ -122,7 +121,7 @@ it('reserves the first 20 visible browse rows and keeps the rest in market order
     metadata,
   );
   const ordered = orderByMarketCap(listed.coins, metadata);
-  const entries = indexWatchlistCoins(ordered, [ordered[1]], listed.groupKey);
+  const entries = indexWatchlistCoins(listed, [ordered[1]]);
   const browse = searchWatchlistCoins(entries, '  ', metadata);
   expect(browse.slice(0, 20).map(row => row.coin)).toEqual([
     ...ordered.slice(2, 20),
@@ -150,7 +149,7 @@ it('makes every result beyond the old browse and search limits available to Flat
     ),
     tokenDataByAddress: {},
   });
-  const entries = indexWatchlistCoins(listed.coins, [], listed.groupKey);
+  const entries = indexWatchlistCoins(listed, []);
   expect(searchWatchlistCoins(entries, '')).toHaveLength(130);
   expect(searchWatchlistCoins(entries, 'aaa')).toHaveLength(130);
   expect(searchWatchlistCoins(entries, 'aaa129')[0].coin.symbol).toBe('AAA129');

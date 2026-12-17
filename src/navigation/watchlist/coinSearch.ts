@@ -2,9 +2,11 @@ import {
   coinSymbol,
   selectorKey,
   type CoinCatalog,
-  type WatchlistSearchEntry,
 } from '../../store/watchlist/coins';
-import type {AssetMetadata} from '../../store/watchlist/asset-metadata';
+import {
+  orderByMarketCap,
+  type AssetMetadata,
+} from '../../store/watchlist/asset-metadata';
 import type {WatchlistCoin} from '../../store/watchlist/watchlist.models';
 
 const BROWSE_PRIORITY_COUNT = 20;
@@ -21,13 +23,8 @@ const labelFor = ({symbol, selector}: WatchlistCoin, ambiguous: boolean) => {
   return `${symbol} · ${chain.toUpperCase()} · ${address}`;
 };
 
-// Compute membership and search terms once per catalog or watchlist change.
-export const indexWatchlistCoins = (
-  coins: WatchlistSearchEntry[],
-  items: WatchlistCoin[],
-  groupKey: CoinCatalog['groupKey'],
-) => {
-  const watched = new Set(items.map(item => groupKey(item.selector)));
+const buildIndex = (catalog: CoinCatalog) => {
+  const coins = orderByMarketCap(catalog.coins, catalog.metadata);
   const symbols = new Set<string>();
   const ambiguous = new Set<string>();
   for (const {symbol} of coins) {
@@ -36,13 +33,33 @@ export const indexWatchlistCoins = (
   }
   return coins.map(coin => ({
     coin,
-    watched: watched.has(coin.displayKey),
+    watched: false,
     label: labelFor(coin, ambiguous.has(coin.symbol)),
     terms: [coin, ...(coin.aliases || [])].map(({name, symbol}) => ({
       name: normalize(name),
       symbol: normalize(symbol),
     })),
   }));
+};
+
+// The registry replaces the catalog when token lists or market data change.
+// Keep membership out of the cached rows so edits never invalidate the index.
+const indexes = new WeakMap<CoinCatalog, ReturnType<typeof buildIndex>>();
+
+export const indexWatchlistCoins = (
+  catalog: CoinCatalog,
+  items: WatchlistCoin[],
+) => {
+  let rows = indexes.get(catalog);
+  if (!rows) {
+    rows = buildIndex(catalog);
+    indexes.set(catalog, rows);
+  }
+  if (!items.length) return rows;
+  const watched = new Set(items.map(item => catalog.groupKey(item.selector)));
+  return rows.map(row =>
+    watched.has(row.coin.displayKey) ? {...row, watched: true} : row,
+  );
 };
 
 export const searchWatchlistCoins = (

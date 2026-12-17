@@ -24,7 +24,6 @@ import {
 } from '../../store/watchlist/coin-registry';
 import {addCoinFromUi} from './watchlistUi.effects';
 import {indexWatchlistCoins, searchWatchlistCoins} from './coinSearch';
-import {orderByMarketCap} from '../../store/watchlist/asset-metadata';
 import {watchlistImage} from './watchlistRows';
 import {Slate, Slate30, SlateDark} from '../../styles/colors';
 import AngleRight from '../../../assets/img/angle-right.svg';
@@ -55,12 +54,7 @@ export default function SelectCrypto() {
     void loadCoinMarkets();
   }, []);
   const rows = useMemo(
-    () =>
-      indexWatchlistCoins(
-        orderByMarketCap(catalog.coins, catalog.metadata),
-        items,
-        catalog.groupKey,
-      ),
+    () => indexWatchlistCoins(catalog, items),
     [catalog, items],
   );
   const results = useMemo(

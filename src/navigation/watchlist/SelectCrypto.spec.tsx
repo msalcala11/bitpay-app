@@ -373,6 +373,44 @@ it('rebuilds the picker and marks an equivalent market watched when metadata arr
   expect(view.queryByText('Coin on Polygon')).toBeNull();
 });
 
+it('reuses the picker index across opens and refreshes it for new tokens or market data', async () => {
+  const flatList = require('react-native').FlatList;
+  const first = render(<SelectCrypto />);
+  const initial = first.UNSAFE_getByType(flatList).props.data;
+  first.unmount();
+
+  mockItems = [initial[0].coin];
+  const reopened = render(<SelectCrypto />);
+  const list = reopened.UNSAFE_getByType(flatList);
+  expect(list.props.data[0]).toBe(initial[1]);
+  fireEvent.changeText(reopened.getByTestId('search'), initial[0].coin.symbol);
+  expect(list.props.data[0].watched).toBe(true);
+  expect(list.props.data[0].terms).toBe(initial[0].terms);
+  expect(initial[0].watched).toBe(false);
+  reopened.unmount();
+
+  mockItems = [];
+  tokenManager.setTokenOptions({
+    tokenDataByAddress: {},
+    tokenOptionsByAddress: {
+      '0xaaa_e': {name: 'Added', symbol: 'ADD', address: '0xaaa', decimals: 18},
+    },
+  });
+  jest.mocked(fetchAssetMetadata).mockResolvedValue({
+    'token:eth:0xaaa': {marketCapUsd: 999, isStableCoin: false},
+  });
+  const refreshed = render(<SelectCrypto />);
+  const current = refreshed.UNSAFE_getByType(flatList);
+  expect(current.props.data.map((row: any) => row.coin.symbol)).toContain(
+    'ADD',
+  );
+  expect(current.props.data[0].coin.symbol).not.toBe('ADD');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(current.props.data[0].coin.symbol).toBe('ADD');
+});
+
 it('keeps a rehypothecated token searchable and selectable when fewer than 20 other assets are available', async () => {
   tokenManager.setTokenOptions({
     tokenDataByAddress: {},
