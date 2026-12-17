@@ -336,7 +336,8 @@ export class PriceAlertQueue {
   // keep both accessible until the user turns one off.
   private groupItems(state: WatchlistState): WatchlistState {
     const catalog = this.deps.catalog();
-    if (!catalog.metadata) return state;
+    // A stale market match is useful for browsing but could discard a saved contract.
+    if (!catalog.isMetadataConfirmed()) return state;
     const contexts = Object.values(state.contexts);
     const pinned = ({id, selector}: WatchlistCoin) =>
       contexts.some(

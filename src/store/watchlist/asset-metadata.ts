@@ -27,6 +27,7 @@ let cached: Snapshot | undefined;
 let diskVersion: number | undefined;
 let latestVersion: number | undefined;
 let checkedAt = 0;
+let confirmedThisSession = false;
 let pending: Promise<AssetMetadata | undefined> | undefined;
 
 const validSnapshot = (data: Snapshot | undefined): data is Snapshot => {
@@ -113,6 +114,7 @@ async function refreshMetadata() {
   if (next.updatedAt === undefined || next.updatedAt !== cached?.updatedAt)
     cached = next;
   checkedAt = Date.now();
+  confirmedThisSession = true;
   try {
     const disk = marketStorage();
     // Retry failed writes even when the server confirms the in-memory version.
@@ -134,17 +136,27 @@ async function refreshMetadata() {
   return cached?.assets;
 }
 
-export const fetchAssetMetadata = async (scope: 'native' | 'all') => {
-  if (scope === 'all') cachedAssetMetadata();
+const isFresh = (snapshot: Snapshot) => {
   const age = Date.now() - checkedAt;
-  if (
-    cached &&
-    cached.updatedAt === latestVersion &&
+  return (
+    snapshot.updatedAt === latestVersion &&
     checkedAt > 0 &&
     age >= 0 &&
     age < cacheMs
-  )
-    return cached.assets;
+  );
+};
+
+// A failed write can leave an older, still unexpired snapshot on disk.
+// Reuse it for display, but require confirmation this session before merging saved rows.
+export const isAssetMetadataConfirmed = (assets?: AssetMetadata) =>
+  confirmedThisSession &&
+  !!cached &&
+  cached.assets === assets &&
+  isFresh(cached);
+
+export const fetchAssetMetadata = async (scope: 'native' | 'all') => {
+  if (scope === 'all') cachedAssetMetadata();
+  if (cached && isFresh(cached)) return cached.assets;
   if (scope === 'native') {
     const native = await requestMetadata(url + '?scope=native');
     return native && native.updatedAt === latestVersion

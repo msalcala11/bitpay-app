@@ -1,23 +1,33 @@
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import {tokenManager, type TokenData} from '../../managers/TokenManager';
-import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
+import {
+  cachedAssetMetadata,
+  fetchAssetMetadata,
+  isAssetMetadataConfirmed,
+} from './asset-metadata';
 import {buildCoinCatalog} from './coins';
 
 let source: TokenData = {tokenOptionsByAddress: {}, tokenDataByAddress: {}};
 let catalog = buildCoinCatalog(SupportedCurrencyOptions, source);
 const listeners = new Set<() => void>();
 let unsubscribe: (() => void) | undefined;
+let wasConfirmed = false;
 const rebuild = (data: TokenData, metadata = catalog.metadata) => {
-  if (
-    metadata === catalog.metadata &&
-    data.tokenOptionsByAddress === source.tokenOptionsByAddress &&
-    data.tokenDataByAddress === source.tokenDataByAddress
-  ) {
-    return;
+  const changed =
+    metadata !== catalog.metadata ||
+    data.tokenOptionsByAddress !== source.tokenOptionsByAddress ||
+    data.tokenDataByAddress !== source.tokenDataByAddress;
+  if (changed) {
+    source = data;
+    catalog = buildCoinCatalog(SupportedCurrencyOptions, data, metadata, () =>
+      isAssetMetadataConfirmed(metadata),
+    );
   }
-  source = data;
-  catalog = buildCoinCatalog(SupportedCurrencyOptions, data, metadata);
-  listeners.forEach(listener => listener());
+  // Confirming the same version unblocks reconciliation without rebuilding the search index.
+  const confirmed = catalog.isMetadataConfirmed();
+  const shouldNotify = changed || (confirmed && !wasConfirmed);
+  wasConfirmed = confirmed;
+  if (shouldNotify) listeners.forEach(listener => listener());
 };
 export const getCoinCatalog = () => {
   rebuild(tokenManager.getTokenOptions());

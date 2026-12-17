@@ -88,6 +88,7 @@ export interface CatalogAsset {
 }
 export interface CoinCatalog {
   metadata?: AssetMetadata;
+  isMetadataConfirmed: () => boolean;
   coins: WatchlistSearchEntry[];
   groupKey: (selector: PriceAlertSelector) => string;
   match: (
@@ -130,6 +131,7 @@ export const buildCoinCatalog = (
   options: SupportedCurrencyOption[],
   data: TokenData,
   metadata?: AssetMetadata,
+  isMetadataConfirmed = () => !!metadata,
 ): CoinCatalog => {
   const groupKey = (selector: PriceAlertSelector) => {
     const key = selectorKey(selector);
@@ -238,7 +240,15 @@ export const buildCoinCatalog = (
       .map(({name, symbol}) => ({name, symbol}));
     coins.push({...coin, displayKey, ...(aliases.length ? {aliases} : {})});
   }
-  return {coins, metadata, groupKey, resolveAsset, match, fromSelector: match};
+  return {
+    coins,
+    metadata,
+    isMetadataConfirmed,
+    groupKey,
+    resolveAsset,
+    match,
+    fromSelector: match,
+  };
 };
 
 export const findWatchlistRow = (

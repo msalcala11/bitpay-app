@@ -1,5 +1,8 @@
 import axios from 'axios';
 import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
+import {PriceAlertQueue} from './price-alerts.queue';
+import {initialWatchlistState} from './watchlist.reducer';
+import type {WatchlistState} from './watchlist.models';
 
 jest.mock('axios');
 const mockDisk = new Map<string, string | number>();
@@ -265,4 +268,185 @@ it('seeds native defaults offline even if the request starts before deferred hyd
   await session.loadCoinMarkets();
   expect((await seed)?.['native:btc']).toEqual(btc);
   expect(mockWrite).not.toHaveBeenCalled();
+});
+
+describe('reconciling watched contracts against cached markets', () => {
+  const ethereum = {
+    chain: 'eth',
+    tokenAddress: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+  };
+  const polygon = {
+    chain: 'matic',
+    tokenAddress: '0x2791bca1f2de4661ed88a30c99a7a9449aa84174',
+  };
+  const usdc = {marketId: 'usd-coin', marketCapUsd: 300, isStableCoin: true};
+  const markets = (polygonMarket: string) => ({
+    'native:btc': btc,
+    ['token:eth:' + ethereum.tokenAddress]: usdc,
+    ['token:matic:' + polygon.tokenAddress]: {...usdc, marketId: polygonMarket},
+  });
+  const merged = {updatedAt: 10, assets: markets('usd-coin')};
+  const split = {updatedAt: 20, assets: markets('bridged-usdc')};
+  const native = (updatedAt: number) => ({
+    data: {updatedAt, assets: {'native:btc': btc}},
+  });
+  const watchlist = (
+    session: ReturnType<typeof restart>,
+    items: WatchlistState['items'] = [],
+  ) => {
+    let state: WatchlistState = {...initialWatchlistState, items, contexts: {}};
+    const list = jest.fn(async () => ({
+      registration: {registered: false as const},
+      alerts: [],
+    }));
+    const remove = jest.fn();
+    const queue = new PriceAlertQueue({
+      catalog: session.getCoinCatalog,
+      read: () => state,
+      write: value => {
+        state = value;
+      },
+      environment: () => ({context: 'a', pushEnabled: false, currency: 'USD'}),
+      getBrazeDeviceId: async () => null,
+      api: () => ({list, remove, register: jest.fn(), save: jest.fn()}),
+    });
+    return {
+      queue,
+      list,
+      remove,
+      get items() {
+        return state.items;
+      },
+    };
+  };
+
+  beforeEach(() => {
+    mockDisk.set(endpoint, JSON.stringify(merged));
+  });
+
+  const saveWithFailedCacheWrite = async (
+    first: ReturnType<typeof restart>,
+  ) => {
+    mockWrite.mockImplementationOnce(() => {
+      throw new Error('MMKV write failed');
+    });
+    get.mockResolvedValueOnce(native(20)).mockResolvedValueOnce({data: split});
+    await first.loadCoinMarkets();
+    const original = watchlist(first);
+    for (const selector of [ethereum, polygon]) {
+      expect(
+        original.queue.add(first.getCoinCatalog().fromSelector(selector)!),
+      ).toBe(true);
+    }
+    expect(original.items).toHaveLength(2);
+    return JSON.parse(
+      JSON.stringify(original.items),
+    ) as WatchlistState['items'];
+  };
+
+  it('preserves both contracts across a restart after the split could not be persisted', async () => {
+    const saved = await saveWithFailedCacheWrite(restart());
+    const session = restart();
+    const restored = watchlist(session, saved);
+    const unsubscribe = session.subscribeCoinCatalog(() =>
+      restored.queue.catalogChanged(),
+    );
+    get.mockResolvedValueOnce(native(20)).mockResolvedValueOnce({data: split});
+    const refresh = session.loadCoinMarkets();
+    expect(session.getCoinCatalog().metadata).toEqual(merged.assets);
+    expect(restored.items).toEqual(saved);
+    await refresh;
+    unsubscribe();
+    expect(session.getCoinCatalog().metadata).toEqual(split.assets);
+    expect(restored.items).toEqual(saved);
+  });
+
+  it('keeps both contracts if a failed write leaves the previous version inside its cache window', async () => {
+    get.mockResolvedValueOnce(native(10));
+    await restart().loadCoinMarkets();
+
+    // A new launch sees the split during native seeding before reading the full cache.
+    const first = restart();
+    get.mockResolvedValueOnce(native(20));
+    await first.fetchAssetMetadata('native');
+    const saved = await saveWithFailedCacheWrite(first);
+
+    const session = restart();
+    const restored = watchlist(session, saved);
+    const unsubscribe = session.subscribeCoinCatalog(() =>
+      restored.queue.catalogChanged(),
+    );
+    get.mockClear();
+    await session.loadCoinMarkets();
+    unsubscribe();
+    expect(get).not.toHaveBeenCalled();
+    expect(session.getCoinCatalog().metadata).toEqual(merged.assets);
+    expect(restored.items).toEqual(saved);
+  });
+
+  it('keeps both contracts when alert sync finishes before the version check, without a catalog listener', async () => {
+    const session = restart();
+    const saved = [ethereum, polygon].map(
+      s => session.getCoinCatalog().fromSelector(s)!,
+    );
+    const restored = watchlist(session, saved);
+    let finish!: (value: ReturnType<typeof native>) => void;
+    get
+      .mockReturnValueOnce(
+        new Promise(resolve => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({data: split});
+    const refresh = session.loadCoinMarkets();
+    await restored.queue.sync();
+    expect(restored.list).toHaveBeenCalledTimes(1);
+    expect(restored.remove).not.toHaveBeenCalled();
+    const afterSync = restored.items;
+    finish(native(20));
+    await refresh;
+    expect(afterSync).toEqual(saved);
+    expect(restored.items).toEqual(saved);
+  });
+
+  it('stops merging as soon as a confirmed version expires, even before the next refresh starts', async () => {
+    jest.useFakeTimers();
+    try {
+      const session = restart();
+      get.mockResolvedValueOnce(native(10));
+      await session.loadCoinMarkets();
+      const catalog = session.getCoinCatalog();
+      const saved = [ethereum, polygon].map(
+        selector => catalog.fromSelector(selector)!,
+      );
+      const restored = watchlist(session, saved);
+      jest.advanceTimersByTime(300001);
+      await restored.queue.sync();
+      expect(restored.list).toHaveBeenCalledTimes(1);
+      expect(restored.items).toEqual(saved);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('defers grouping offline and reconciles once when the same version is confirmed without rebuilding', async () => {
+    const session = restart();
+    const saved = [ethereum, polygon].map(
+      s => session.getCoinCatalog().fromSelector(s)!,
+    );
+    const restored = watchlist(session, saved);
+    const changed = jest.fn(() => restored.queue.catalogChanged());
+    const unsubscribe = session.subscribeCoinCatalog(changed);
+    get.mockRejectedValueOnce(new Error('offline'));
+    await session.loadCoinMarkets();
+    const catalog = session.getCoinCatalog();
+    expect(restored.items).toEqual(saved);
+    changed.mockClear();
+    get.mockResolvedValueOnce(native(10));
+    await Promise.all([session.loadCoinMarkets(), session.loadCoinMarkets()]);
+    unsubscribe();
+    expect(session.getCoinCatalog()).toBe(catalog);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(restored.items).toEqual([saved[0]]);
+  });
 });
