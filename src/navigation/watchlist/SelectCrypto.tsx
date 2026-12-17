@@ -37,6 +37,7 @@ import {
 } from '../../store/watchlist/coins';
 
 const EMPTY: [] = [];
+const PAGE_SIZE = 100;
 const ignoreResults = () => {};
 
 export default function SelectCrypto() {
@@ -66,9 +67,14 @@ export default function SelectCrypto() {
     () => searchWatchlistCoins(rows, query, catalog.metadata),
     [rows, query, catalog.metadata],
   );
+  // Keep the full search index out of FlatList's prop comparisons. A new
+  // result set starts at page one even if the previous list was expanded.
+  const [page, setPage] = useState<{results: typeof results; limit: number}>();
+  const limit = page?.results === results ? page.limit : PAGE_SIZE;
+  const visible = useMemo(() => results.slice(0, limit), [results, limit]);
   useEffect(() => {
     list.current?.scrollToOffset({offset: 0, animated: false});
-  }, [query]);
+  }, [results]);
   useLayoutEffect(() => {
     navigation.setOptions({headerShown: false});
   }, [navigation]);
@@ -150,7 +156,13 @@ export default function SelectCrypto() {
         </View>
         <FlatList
           ref={list}
-          data={results}
+          data={visible}
+          onEndReachedThreshold={0.5}
+          onEndReached={() => {
+            if (limit < results.length) {
+              setPage({results, limit: limit + PAGE_SIZE});
+            }
+          }}
           ListEmptyComponent={
             query.trim() ? (
               <View

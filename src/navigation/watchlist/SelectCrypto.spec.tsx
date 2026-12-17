@@ -194,6 +194,48 @@ it('shows No Results for an unmatched search and restores browse when cleared', 
   expect(view.getByLabelText('Bitcoin BTC')).toBeTruthy();
 });
 
+it('pages browse and search independently while keeping later tokens searchable', () => {
+  const tokens = Array.from({length: 225}, (_, i) => ({
+    address: '0x' + i.toString(16).padStart(40, '0'),
+    name: 'Test token ' + i,
+    symbol: 'TEST' + i,
+    decimals: 18,
+  }));
+  tokenManager.setTokenOptions({
+    tokenDataByAddress: {},
+    tokenOptionsByAddress: Object.fromEntries(
+      tokens.map(token => [token.address + '_e', token]),
+    ),
+  });
+  const view = render(<SelectCrypto />);
+  const list = view.UNSAFE_getByType(require('react-native').FlatList);
+  const more = () => act(() => list.props.onEndReached());
+  const search = (text: string) =>
+    fireEvent.changeText(view.getByTestId('search'), text);
+
+  expect(list.props.data).toHaveLength(100);
+  more();
+  expect(list.props.data).toHaveLength(200);
+  more();
+  more();
+  expect(list.props.data).toHaveLength(227);
+  expect(
+    new Set(list.props.data.map((row: any) => row.coin.displayKey)).size,
+  ).toBe(227);
+
+  search('test');
+  expect(list.props.data).toHaveLength(100);
+  more();
+  expect(list.props.data).toHaveLength(200);
+  search('TEST224');
+  expect(view.getByText('Test token 224')).toBeTruthy();
+  expect(list.props.data).toHaveLength(1);
+  search('');
+  expect(list.props.data).toHaveLength(100);
+  search('test');
+  expect(list.props.data).toHaveLength(100);
+});
+
 it('requests the full metadata on open and applies it to the loaded catalog', async () => {
   jest.mocked(fetchAssetMetadata).mockResolvedValue({
     'native:btc': {marketCapUsd: 200, isStableCoin: false},
