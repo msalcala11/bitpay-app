@@ -63,8 +63,8 @@ export default function SelectCrypto() {
     [catalog, items],
   );
   const results = useMemo(
-    () => searchWatchlistCoins(rows, query),
-    [rows, query],
+    () => searchWatchlistCoins(rows, query, catalog.metadata),
+    [rows, query, catalog.metadata],
   );
   useEffect(() => {
     list.current?.scrollToOffset({offset: 0, animated: false});

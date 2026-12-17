@@ -100,6 +100,46 @@ it('hides watched assets in browse and includes them in case- and whitespace-ins
   ).toEqual(expect.arrayContaining(['USDT', 'XUSDT']));
 });
 
+it('reserves the first 20 visible browse rows and keeps the rest in market order', () => {
+  const tokens = Array.from({length: 26}, (_, i) => token('CAT' + i, '0x' + i));
+  const metadata: AssetMetadata = Object.fromEntries(
+    tokens.map(({address}, i) => [
+      'token:eth:' + address,
+      {
+        ...market(i === 25 ? 1000 : 100 - i, i === 25),
+        isRehypothecated: [0, 20, 24].includes(i),
+      },
+    ]),
+  );
+  const listed = buildCoinCatalog(
+    [],
+    {
+      tokenOptionsByAddress: Object.fromEntries(
+        tokens.map(t => [t.address + '_e', t]),
+      ),
+      tokenDataByAddress: {},
+    },
+    metadata,
+  );
+  const ordered = orderByMarketCap(listed.coins, metadata);
+  const entries = indexWatchlistCoins(ordered, [ordered[1]], listed.groupKey);
+  const browse = searchWatchlistCoins(entries, '  ', metadata);
+  expect(browse.slice(0, 20).map(row => row.coin)).toEqual([
+    ...ordered.slice(2, 20),
+    ordered[21],
+    ordered[22],
+  ]);
+  expect(browse.slice(20).map(row => row.coin.symbol)).toEqual([
+    'CAT0',
+    'CAT20',
+    'CAT23',
+    'CAT24',
+    'CAT25',
+  ]);
+  expect(searchWatchlistCoins(entries, 'cat', metadata)).toEqual(entries);
+  expect(searchWatchlistCoins(entries, '', metadata)).toEqual(browse);
+});
+
 it('makes every result beyond the old browse and search limits available to FlatList', () => {
   const tokens = Array.from({length: 130}, (_, i) =>
     token('AAA' + i, '0x' + i),

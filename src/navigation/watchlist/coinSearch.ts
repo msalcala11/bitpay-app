@@ -1,9 +1,13 @@
 import {
   coinSymbol,
+  selectorKey,
   type CoinCatalog,
   type WatchlistSearchEntry,
 } from '../../store/watchlist/coins';
+import type {AssetMetadata} from '../../store/watchlist/asset-metadata';
 import type {WatchlistCoin} from '../../store/watchlist/watchlist.models';
+
+const BROWSE_PRIORITY_COUNT = 20;
 
 const normalize = (text: string) => text.toLowerCase().replace(/\s+/g, '');
 
@@ -44,9 +48,26 @@ export const indexWatchlistCoins = (
 export const searchWatchlistCoins = (
   rows: ReturnType<typeof indexWatchlistCoins>,
   query: string,
+  metadata?: AssetMetadata,
 ) => {
   const text = normalize(query);
-  if (!text) return rows.filter(row => !row.watched);
+  if (!text) {
+    // Count visible rows only. Keep every remaining row in its original market order.
+    const top: typeof rows = [];
+    const rest: typeof rows = [];
+    for (const row of rows) {
+      if (row.watched) continue;
+      if (
+        top.length < BROWSE_PRIORITY_COUNT &&
+        metadata?.[selectorKey(row.coin.selector)]?.isRehypothecated !== true
+      ) {
+        top.push(row);
+      } else {
+        rest.push(row);
+      }
+    }
+    return top.length === BROWSE_PRIORITY_COUNT ? top.concat(rest) : top;
+  }
   const alias = coinSymbol(text);
   const exact: typeof rows = [];
   const matches: typeof rows = [];

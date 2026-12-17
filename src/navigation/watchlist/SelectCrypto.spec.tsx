@@ -330,3 +330,44 @@ it('rebuilds the picker and marks an equivalent market watched when metadata arr
   expect(view.getByText('On Watchlist')).toBeTruthy();
   expect(view.queryByText('Coin on Polygon')).toBeNull();
 });
+
+it('keeps a rehypothecated token searchable and selectable when fewer than 20 other assets are available', async () => {
+  tokenManager.setTokenOptions({
+    tokenDataByAddress: {},
+    tokenOptionsByAddress: {
+      '0xabc_e': {
+        name: 'Lido Staked Ether',
+        symbol: 'STETH',
+        address: '0xabc',
+        decimals: 18,
+      },
+    },
+  });
+  jest.mocked(fetchAssetMetadata).mockResolvedValue({
+    'token:eth:0xabc': {
+      marketId: 'staked-ether',
+      marketCapUsd: 500,
+      isStableCoin: false,
+      isRehypothecated: true,
+    },
+  });
+  const view = render(<SelectCrypto />);
+  expect(view.getByText('Lido Staked Ether')).toBeTruthy();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(view.queryByText('Lido Staked Ether')).toBeNull();
+  expect(view.getByText('Ethereum')).toBeTruthy();
+
+  const search = view.getByTestId('search');
+  fireEvent.changeText(search, 'steth');
+  expect(view.getByText('Lido Staked Ether')).toBeTruthy();
+  fireEvent.changeText(search, '');
+  expect(view.queryByText('Lido Staked Ether')).toBeNull();
+  fireEvent.changeText(search, 'lido');
+  fireEvent.press(view.getByText('Lido Staked Ether'));
+  expect(addCoinFromUi).toHaveBeenCalledWith(
+    expect.objectContaining({selector: {chain: 'eth', tokenAddress: '0xabc'}}),
+    'GlobalSelect',
+  );
+});

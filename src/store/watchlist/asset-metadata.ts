@@ -6,7 +6,12 @@ import type {WatchlistCoin} from './watchlist.models';
 
 export type AssetMetadata = Record<
   string,
-  {marketId?: string; marketCapUsd: number | null; isStableCoin: boolean}
+  {
+    marketId?: string;
+    marketCapUsd: number | null;
+    isStableCoin: boolean;
+    isRehypothecated?: boolean;
+  }
 >;
 
 const url = `${BASE_MARKET_DATA_URL}/v1/assetmetadata/`;
