@@ -331,13 +331,30 @@ export class PriceAlertQueue {
     }
   }
 
+  // Save the publication with the contract, independently of the large MMKV snapshot.
+  private savedCoin(coin: WatchlistCoin, catalog: CoinCatalog) {
+    const row = watchlistCoin(coin);
+    const current = catalog.getMarketVersion?.();
+    const previous = coin.marketVersion;
+    if (
+      current &&
+      (previous?.source !== current.source ||
+        current.updatedAt > previous.updatedAt)
+    ) {
+      row.marketVersion = current;
+    } else if (previous) {
+      row.marketVersion = previous;
+    }
+    return row;
+  }
+
   // Coalesce rows when metadata arrives late. Keep an alerted contract in the
   // first position for its market. If two saved alerts now share a market,
   // keep both accessible until the user turns one off.
   private groupItems(state: WatchlistState): WatchlistState {
     const catalog = this.deps.catalog();
     // A stale market match is useful for browsing but could discard a saved contract.
-    if (!catalog.isMetadataConfirmed()) return state;
+    if (!catalog.isMetadataConfirmed(state.items)) return state;
     const contexts = Object.values(state.contexts);
     const pinned = ({id, selector}: WatchlistCoin) =>
       contexts.some(
@@ -375,7 +392,7 @@ export class PriceAlertQueue {
     const catalog = this.deps.catalog();
     const row = findWatchlistRow(catalog, state.items, coin.selector);
     if (row) return row;
-    if (!catalog.isMetadataConfirmed()) return coin;
+    if (!catalog.isMetadataConfirmed(state.items)) return coin;
 
     // A pending save has no row yet. Serialize equivalent saves on its original
     // contract so the latest threshold wins, even while waiting for permission.
@@ -443,7 +460,7 @@ export class PriceAlertQueue {
       }
       alerts[id] = {...(!backendSnapshot ? context.alerts[id] : {}), alert};
       const item = {
-        ...watchlistCoin(coin),
+        ...this.savedCoin(coin, catalog),
         name: display?.name || coin.name,
         symbol: display?.symbol || coin.symbol,
         image: display?.image || coin.image,
@@ -561,8 +578,9 @@ export class PriceAlertQueue {
 
   add(coin: WatchlistCoin) {
     const state = this.deps.read();
+    const catalog = this.deps.catalog();
     if (
-      findWatchlistRow(this.deps.catalog(), state.items, coin.selector) ||
+      findWatchlistRow(catalog, state.items, coin.selector) ||
       state.items.some(item => item.id === coin.id)
     ) {
       return false;
@@ -570,7 +588,10 @@ export class PriceAlertQueue {
     if (state.items.length >= WATCHLIST_MAX_ASSETS) {
       throw new PriceAlertsError('WATCHLIST_FULL');
     }
-    this.deps.write({...state, items: [...state.items, watchlistCoin(coin)]});
+    this.deps.write({
+      ...state,
+      items: [...state.items, this.savedCoin(coin, catalog)],
+    });
     return true;
   }
 
@@ -700,9 +721,10 @@ export class PriceAlertQueue {
         return;
       }
       const latest = this.deps.read();
-      const display = this.deps.catalog().fromSelector(selector);
+      const catalog = this.deps.catalog();
+      const display = catalog.fromSelector(selector);
       const confirmedRow = (item: WatchlistCoin) => ({
-        ...watchlistCoin(item),
+        ...this.savedCoin(item, catalog),
         selector,
         name: display?.name || item.name,
         symbol: display?.symbol || item.symbol,

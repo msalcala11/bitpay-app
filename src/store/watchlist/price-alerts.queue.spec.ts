@@ -816,6 +816,27 @@ const lateTokenCatalog = (polygonLoaded: boolean) =>
     },
   });
 
+it('preserves the newest saved market version across alert edits and list responses', async () => {
+  const h = harness();
+  const source = 'https://example.test/bws/api/v1/assetmetadata/';
+  let updatedAt = 20;
+  h.setCatalog({...catalog, getMarketVersion: () => ({source, updatedAt})});
+  h.register();
+  await h.queue.save(usdc, 5);
+  const version = () =>
+    h.state.items.find(item => item.id === usdc.id)?.marketVersion;
+  expect(version()).toEqual({source, updatedAt: 20});
+  updatedAt = 10;
+  await h.queue.save(usdc, 15);
+  await h.queue.sync();
+  expect(h.api.list).toHaveBeenCalled();
+  expect(version()).toEqual({source, updatedAt: 20});
+  updatedAt = 30;
+  h.advance();
+  await h.queue.sync();
+  expect(version()).toEqual({source, updatedAt: 30});
+});
+
 describe('exact contract removals', () => {
   it('never turns off Ethereum USDC from the Polygon chart while the market match is unconfirmed', async () => {
     const h = harness();

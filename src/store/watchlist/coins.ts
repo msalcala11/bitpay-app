@@ -88,7 +88,8 @@ export interface CatalogAsset {
 }
 export interface CoinCatalog {
   metadata?: AssetMetadata;
-  isMetadataConfirmed: () => boolean;
+  getMarketVersion?: () => WatchlistCoin['marketVersion'];
+  isMetadataConfirmed: (items?: WatchlistCoin[]) => boolean;
   coins: WatchlistSearchEntry[];
   groupKey: (selector: PriceAlertSelector) => string;
   match: (
@@ -131,7 +132,7 @@ export const buildCoinCatalog = (
   options: SupportedCurrencyOption[],
   data: TokenData,
   metadata?: AssetMetadata,
-  isMetadataConfirmed = () => !!metadata,
+  isMetadataConfirmed: CoinCatalog['isMetadataConfirmed'] = () => !!metadata,
 ): CoinCatalog => {
   const groupKey = (selector: PriceAlertSelector) => {
     const key = selectorKey(selector);
@@ -261,7 +262,7 @@ export const findWatchlistRow = (
   const exact = selectorKey(coin.selector);
   const row = items.find(item => selectorKey(item.selector) === exact);
   // A cached market can group browse results before it is safe to act on an alias.
-  if (row || !catalog.isMetadataConfirmed()) return row;
+  if (row || !catalog.isMetadataConfirmed(items)) return row;
   const key = catalog.groupKey(coin.selector);
   return items.find(item => catalog.groupKey(item.selector) === key);
 };

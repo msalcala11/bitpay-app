@@ -11,7 +11,13 @@ export interface WatchlistAsset {
   network?: string;
 }
 
+export interface MarketVersion {
+  source: string;
+  updatedAt: number;
+}
+
 export interface WatchlistCoin {
+  marketVersion?: MarketVersion;
   id: string;
   name: string;
   symbol: string;

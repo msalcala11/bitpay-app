@@ -12,6 +12,7 @@ import {
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import type {
   AlertContextState,
+  MarketVersion,
   WatchlistCoin,
   WatchlistState,
 } from './watchlist.models';
@@ -39,6 +40,13 @@ const validId = (id: unknown): id is string =>
 
 const hasText = (value: unknown): value is string =>
   typeof value === 'string' && !!value.trim();
+
+const isMarketVersion = (value: unknown): value is MarketVersion =>
+  isRecord(value) &&
+  hasText(value.source) &&
+  typeof value.updatedAt === 'number' &&
+  Number.isSafeInteger(value.updatedAt) &&
+  value.updatedAt > 0;
 
 // Re-key ticker-based rows and each identity's queued work using their stored
 // contracts. This must work before the token catalog or market metadata loads.
@@ -71,9 +79,16 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
     const id = watchlistId(item.selector);
     changed ||= item.id !== id;
     rows.set(item.id, id);
-    const {selector, symbol, name, image} = item;
+    const {selector, symbol, name, image, marketVersion} = item;
+    const version = isMarketVersion(marketVersion) ? marketVersion : undefined;
+    changed ||= marketVersion !== undefined && !version;
+    const identity = {
+      id,
+      selector,
+      ...(version ? {marketVersion: version} : {}),
+    };
     if (hasText(symbol) && hasText(name) && isWatchlistImage(image)) {
-      items.push({id, selector, name, symbol, image});
+      items.push({...identity, name, symbol, image});
       continue;
     }
     // Restore the display fields together without changing the saved selector
@@ -81,12 +96,11 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
     changed = true;
     const known = initialCatalog.fromSelector(selector);
     if (known) {
-      items.push({...known, id, selector});
+      items.push({...known, ...identity});
     } else if (hasText(symbol)) {
       // Token lists load after rehydration and will refresh these fields.
       items.push({
-        id,
-        selector,
+        ...identity,
         symbol,
         name: hasText(name) ? name : symbol,
         image: isWatchlistImage(image) ? image : {uri: ''},
