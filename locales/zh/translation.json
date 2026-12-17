@@ -2400,7 +2400,7 @@
   "You can import this wallet into other devices through the BitPay scanner.": "您可以通过 BitPay 扫描程序将此钱包导入其他设备。",
   "You can now return to the dApp": "您现在可以返回该 dApp",
   "You can try to speed it up by using a higher fee": "您可以尝试支付更高费用来加速此过程",
-  "You can watch up to 20 coins. Remove one to add another.": "您最多可以关注20个币种。请移除一个后再添加其他币种。",
+  "You can watch up to {{limit}} coins. Remove one to add another.": "您最多可以关注{{limit}}个币种。请移除一个后再添加其他币种。",
   "You cannot add new wallets to a TSS wallet key. To create another wallet, please start a new TSS wallet setup.": "无法向 TSS 钱包密钥添加新钱包。要创建其他钱包，请开始新的 TSS 钱包设置。",
   "You currently don't have any wallets capable of sending this payment. Would you like to import one?": "您目前没有任何能够发送此付款的钱包。要导入一个吗？",
   "You do not have any funds to send.": "您没有任何可以发送的资金。",

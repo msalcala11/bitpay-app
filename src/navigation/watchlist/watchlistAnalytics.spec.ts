@@ -1,6 +1,9 @@
+import {initialWatchlistState} from '../../store/watchlist/watchlist.reducer';
 import {Analytics} from '../../store/analytics/analytics.effects';
 import {savePriceAlert} from '../../store/watchlist/watchlist.effects';
 import {
+  addCoinFromUi,
+  finishPriceAlert,
   saveAlertFromUi,
   removeCoinFromUi,
   reorderFromUi,
@@ -8,6 +11,11 @@ import {
   canAddWatchlistCoin,
 } from './watchlistUi.effects';
 import type {WatchlistCoin} from '../../store/watchlist/watchlist.models';
+jest.mock('../../constants/watchlist', () => ({WATCHLIST_MAX_ASSETS: 2}));
+jest.mock('i18next', () => ({
+  t: (key: string, options?: {limit: number}) =>
+    key.replace('{{limit}}', String(options?.limit)),
+}));
 const coin = {
   id: 'coin:btc',
   name: 'Bitcoin',
@@ -32,6 +40,7 @@ jest.mock('../../store/watchlist/watchlist.selectors', () => ({
   selectAlertsAvailable: () => true,
 }));
 jest.mock('../../store/watchlist/watchlist.effects', () => ({
+  addWatchlistCoin: () => () => true,
   savePriceAlert: jest.fn(),
   removeWatchlistCoin: () => () => ({coin: 'btc', thresholdPct: 10}),
   reorderWatchlist: () => () => ({
@@ -142,4 +151,50 @@ it('uses the token symbol returned by BWS in saved alert analytics', async () =>
       threshold_pct: 10,
     }),
   );
+});
+
+it('uses the configured maximum in both the add guard and the full sheet', () => {
+  expect(initialWatchlistState.items).toHaveLength(2);
+  const state = {WATCHLIST: {items: [coin]}};
+  const dispatch = jest.fn((action: any): any =>
+    typeof action === 'function' ? action(dispatch, () => state) : action,
+  );
+  expect(dispatch(canAddWatchlistCoin())).toBe(true);
+  state.WATCHLIST.items.push({...coin, id: 'coin:eth'});
+  expect(dispatch(canAddWatchlistCoin())).toBe(false);
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'SHEET',
+      payload: expect.objectContaining({
+        message: 'You can watch up to 2 coins. Remove one to add another.',
+      }),
+    }),
+  );
+  expect(Analytics.track).toHaveBeenCalledWith('Watchlist Limit Reached', {
+    context: 'Watchlist',
+  });
+});
+
+it('queues the highlight on picker selection and never replays it after the alert sheet closes', () => {
+  const state: any = {WATCHLIST: {items: [coin]}};
+  const dispatch = (action: any): any => {
+    if (typeof action === 'function') return action(dispatch, () => state);
+    if (action.type === 'WATCHLIST/UPDATE') state.WATCHLIST = action.payload;
+    return action;
+  };
+  dispatch(addCoinFromUi(coin, 'PriceChart'));
+  expect(state.WATCHLIST.lastAdded).toBeUndefined();
+  dispatch(addCoinFromUi(coin, 'GlobalSelect'));
+  expect(state.WATCHLIST.lastAdded?.id).toBe(coin.id);
+  state.WATCHLIST.lastAdded = undefined;
+  state.WATCHLIST.alertSheet = {
+    coin,
+    open: false,
+    afterAdd: true,
+    context: 'Watchlist',
+    saved: true,
+  };
+  dispatch(finishPriceAlert());
+  expect(state.WATCHLIST.lastAdded).toBeUndefined();
+  expect(state.WATCHLIST.pendingNotificationPrompt).toBe('Watchlist');
 });

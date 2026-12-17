@@ -2412,7 +2412,7 @@
   "You can import this wallet into other devices through the BitPay scanner.": "U kunt deze wallet importeren op andere apparaten via de BitPay-scanner.",
   "You can now return to the dApp": "U kunt nu terugkeren naar de dApp",
   "You can try to speed it up by using a higher fee": "U kunt proberen het te versnellen door hogere kosten te gebruiken",
-  "You can watch up to 20 coins. Remove one to add another.": "U kunt maximaal 20 munten volgen. Verwijder er een om een andere toe te voegen.",
+  "You can watch up to {{limit}} coins. Remove one to add another.": "U kunt maximaal {{limit}} munten volgen. Verwijder er een om een andere toe te voegen.",
   "You cannot add new wallets to a TSS wallet key. To create another wallet, please start a new TSS wallet setup.": "U kunt geen nieuwe wallets toevoegen aan een TSS-walletsleutel. Start een nieuwe TSS-walletconfiguratie om nog een wallet aan te maken.",
   "You currently don't have any wallets capable of sending this payment. Would you like to import one?": "U heeft momenteel geen wallets die deze betaling kunnen versturen. Wilt u er een importeren?",
   "You do not have any funds to send.": "U heeft geen geld om te versturen.",

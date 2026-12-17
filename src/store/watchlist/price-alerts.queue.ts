@@ -11,6 +11,7 @@ import type {
   PriceAlertsResponse,
   PriceAlertThreshold,
 } from '../../api/price-alerts/price-alerts.types';
+import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
   alertCurrency,
   selectorKey,
@@ -564,7 +565,7 @@ export class PriceAlertQueue {
     ) {
       return false;
     }
-    if (state.items.length >= 20) {
+    if (state.items.length >= WATCHLIST_MAX_ASSETS) {
       throw new PriceAlertsError('WATCHLIST_FULL');
     }
     this.deps.write({...state, items: [...state.items, watchlistCoin(coin)]});
@@ -640,7 +641,7 @@ export class PriceAlertQueue {
     const state = this.deps.read();
     if (
       !state.items.some(item => item.id === coin.id) &&
-      state.items.length >= 20
+      state.items.length >= WATCHLIST_MAX_ASSETS
     ) {
       return Promise.reject(new PriceAlertsError('WATCHLIST_FULL'));
     }
@@ -677,7 +678,7 @@ export class PriceAlertQueue {
       const beforeSave = this.deps.read();
       if (
         !beforeSave.items.some(item => item.id === coin.id) &&
-        beforeSave.items.length >= 20
+        beforeSave.items.length >= WATCHLIST_MAX_ASSETS
       ) {
         throw new PriceAlertsError('WATCHLIST_FULL');
       }

@@ -8,7 +8,7 @@ import React, {
 } from 'react';
 import {FlatList, Platform, SafeAreaView, View} from 'react-native';
 import {SafeAreaView as ContextSafeAreaView} from 'react-native-safe-area-context';
-import {useNavigation} from '@react-navigation/native';
+import {StackActions, useNavigation} from '@react-navigation/native';
 import {useTranslation} from 'react-i18next';
 import {useTheme} from '../../contexts';
 import {useAppDispatch, useAppSelector} from '../../utils/hooks';
@@ -22,7 +22,7 @@ import {
   loadCoinMarkets,
   subscribeCoinCatalog,
 } from '../../store/watchlist/coin-registry';
-import {openPriceAlert, addCoinFromUi} from './watchlistUi.effects';
+import {addCoinFromUi} from './watchlistUi.effects';
 import {indexWatchlistCoins, searchWatchlistCoins} from './coinSearch';
 import {orderByMarketCap} from '../../store/watchlist/asset-metadata';
 import {watchlistImage} from './watchlistRows';
@@ -82,10 +82,8 @@ export default function SelectCrypto() {
       return;
     }
     picked.current = true;
-    navigation.goBack();
-    // Native-stack can remove the outgoing route before transitionEnd reaches
-    // its listeners. The post-dismiss delay must survive that unmount.
-    setTimeout(() => dispatch(openPriceAlert(coin, 'Watchlist', true)), 700);
+    // Reuse the Watchlist when present, or replace the picker if opened from Home.
+    navigation.dispatch(StackActions.popTo('Watchlist'));
     void dispatch(startGetRates({force: true}));
   };
   return (

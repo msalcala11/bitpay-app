@@ -1,18 +1,23 @@
 import React from 'react';
 import {act, fireEvent, render} from '@testing-library/react-native';
+import {StackRouter} from '@react-navigation/native';
 import SelectCrypto from './SelectCrypto';
 import {getCoinCatalog} from '../../store/watchlist/coin-registry';
 import {tokenManager} from '../../managers/TokenManager';
 import {fetchAssetMetadata} from '../../store/watchlist/asset-metadata';
 import {addCoinFromUi, openPriceAlert} from './watchlistUi.effects';
 
-const mockCoin = {id: 'coin:btc', selector: {coin: 'btc'}};
 let mockItems: any[] = [];
-const mockNavigation = {goBack: jest.fn(), setOptions: jest.fn()};
+const mockNavigation = {
+  dispatch: jest.fn(),
+  goBack: jest.fn(),
+  setOptions: jest.fn(),
+};
 const mockDispatch = jest.fn((action: any) =>
   action.type === 'ADD' ? true : action,
 );
 jest.mock('@react-navigation/native', () => ({
+  ...jest.requireActual('@react-navigation/native'),
   useNavigation: () => mockNavigation,
 }));
 jest.mock('../../contexts', () => ({
@@ -87,26 +92,66 @@ it('renders a modal title and close control, with ticker-safe search input', () 
   });
   fireEvent.press(view.getByLabelText('Close'));
   expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+  expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  expect(addCoinFromUi).not.toHaveBeenCalled();
 });
 
-it('opens the after-add sheet after the picker unmounts, without a transition callback', () => {
+it.each([false, true])(
+  'lands on one Watchlist after a pick (already in stack: %s)',
+  alreadyOpen => {
+    const view = render(<SelectCrypto />);
+    fireEvent.press(view.getByLabelText('Bitcoin BTC'));
+    fireEvent.press(view.getByLabelText('Bitcoin BTC'));
+    expect(addCoinFromUi).toHaveBeenCalledTimes(1);
+    expect(addCoinFromUi).toHaveBeenCalledWith(
+      expect.objectContaining({id: 'coin:btc', selector: {coin: 'btc'}}),
+      'GlobalSelect',
+    );
+    expect(jest.mocked(addCoinFromUi).mock.calls[0][0]).not.toHaveProperty(
+      'displayKey',
+    );
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+
+    const router = StackRouter({});
+    const options = {
+      routeNames: ['Tabs', 'Watchlist', 'WatchlistSelectCrypto'],
+      routeParamList: {},
+      routeGetIdList: {},
+    };
+    const picker = router.getRehydratedState(
+      {
+        routes: [
+          {name: 'Tabs'},
+          ...(alreadyOpen ? [{name: 'Watchlist'}] : []),
+          {name: 'WatchlistSelectCrypto'},
+        ],
+      },
+      options,
+    );
+    const result = router.getStateForAction(
+      picker,
+      mockNavigation.dispatch.mock.calls[0][0],
+      options,
+    )!;
+    expect(result.routes.map(route => route.name)).toEqual([
+      'Tabs',
+      'Watchlist',
+    ]);
+    expect(result.index).toBe(1);
+    if (alreadyOpen) expect(result.routes[1].key).toBe(picker.routes[1].key);
+    expect(result.routes[0].key).toBe(picker.routes[0].key);
+  },
+);
+
+it('keeps the picker open without prompting if the add is rejected', () => {
   const view = render(<SelectCrypto />);
+  mockDispatch.mockReturnValueOnce(false);
   fireEvent.press(view.getByLabelText('Bitcoin BTC'));
-  fireEvent.press(view.getByLabelText('Bitcoin BTC'));
-  expect(addCoinFromUi).toHaveBeenCalledTimes(1);
-  expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
-  view.unmount();
-  act(() => jest.advanceTimersByTime(699));
+  act(() => jest.runOnlyPendingTimers());
+  expect(mockNavigation.goBack).not.toHaveBeenCalled();
+  expect(mockNavigation.dispatch).not.toHaveBeenCalled();
   expect(openPriceAlert).not.toHaveBeenCalled();
-  act(() => jest.advanceTimersByTime(1));
-  expect(openPriceAlert).toHaveBeenCalledWith(
-    expect.objectContaining({id: mockCoin.id, selector: mockCoin.selector}),
-    'Watchlist',
-    true,
-  );
-  expect((openPriceAlert as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
-    'displayKey',
-  );
 });
 
 it('shows No Results for an unmatched search and restores browse when cleared', () => {

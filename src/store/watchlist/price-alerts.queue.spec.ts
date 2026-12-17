@@ -1,3 +1,4 @@
+import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {PriceAlertQueue, AlertEnvironment} from './price-alerts.queue';
 import {PriceAlertsError} from '../../api/price-alerts';
 import {selectorKey, DEFAULT_WATCHLIST, buildCoinCatalog} from './coins';
@@ -9,6 +10,9 @@ import type {
   PriceAlertThreshold,
 } from '../../api/price-alerts/price-alerts.types';
 import type {WatchlistState} from './watchlist.models';
+
+// Exercise every capacity check with a non-default limit.
+jest.mock('../../constants/watchlist', () => ({WATCHLIST_MAX_ASSETS: 12}));
 
 const usdCoinMarket = {
   marketId: 'usd-coin',
@@ -151,7 +155,7 @@ const harness = () => {
 };
 
 describe('watchlist rules and price-alert queue', () => {
-  it('uses defaults, adds at the bottom, refuses 20 or more, and reorders with one-based analytics', () => {
+  it('uses defaults, adds at the bottom, refuses over-limit adds and reorders with one-based analytics', () => {
     const h = harness();
     expect(h.state.items.map(item => item.symbol.toLowerCase())).toEqual(
       DEFAULT_WATCHLIST,
@@ -166,13 +170,43 @@ describe('watchlist rules and price-alert queue', () => {
     });
     h.state = {
       ...h.state,
-      items: Array.from({length: 21}, (_, i) => ({
+      items: Array.from({length: WATCHLIST_MAX_ASSETS + 1}, (_, i) => ({
         ...btc,
         id: `coin:unknown-${i}`,
         selector: {coin: `unknown-${i}`},
       })),
     };
     expect(() => h.queue.add(usdc)).toThrow(PriceAlertsError);
+  });
+
+  it('blocks new rows and alerts at the configured limit but allows alerts on watched coins', async () => {
+    const h = harness();
+    h.state = {
+      ...h.state,
+      items: [
+        ...h.state.items,
+        ...Array.from(
+          {length: WATCHLIST_MAX_ASSETS - h.state.items.length},
+          (_, i) => ({
+            ...btc,
+            id: 'coin:extra' + i,
+            selector: {coin: 'extra' + i},
+          }),
+        ),
+      ],
+    };
+    expect(() => h.queue.add(usdc)).toThrow(PriceAlertsError);
+    await expect(h.queue.save(usdc, 10)).rejects.toMatchObject({
+      code: 'WATCHLIST_FULL',
+    });
+    expect(h.api.register).not.toHaveBeenCalled();
+    expect(h.api.save).not.toHaveBeenCalled();
+    await h.queue.save(btc, 10);
+    await h.queue.save(btc, 15);
+    expect(h.state.items).toHaveLength(WATCHLIST_MAX_ASSETS);
+    expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(15);
+    h.queue.remove(h.state.items.at(-1)!);
+    expect(h.queue.add(usdc)).toBe(true);
   });
 
   it('only probes once per launch and does not register before a save attempt', async () => {
@@ -465,12 +499,12 @@ describe('watchlist rules and price-alert queue', () => {
     expect(h.held.get('native:btc')?.code).toBe('EUR');
   });
 
-  it('sync may take the list past twenty, and user adds are then refused', async () => {
+  it('sync preserves existing alerts above the configured limit while blocking new adds', async () => {
     const h = harness();
     h.register();
     h.state = {
       ...h.state,
-      items: Array.from({length: 20}, (_, i) => ({
+      items: Array.from({length: WATCHLIST_MAX_ASSETS}, (_, i) => ({
         ...btc,
         id: `coin:unknown-${i}`,
         selector: {coin: `unknown-${i}`},
@@ -478,7 +512,7 @@ describe('watchlist rules and price-alert queue', () => {
     };
     h.held.set('native:btc', alert());
     await h.queue.sync();
-    expect(h.state.items).toHaveLength(21);
+    expect(h.state.items).toHaveLength(WATCHLIST_MAX_ASSETS + 1);
     expect(() => h.queue.add(usdc)).toThrow();
   });
 
@@ -709,7 +743,7 @@ it('rechecks the capacity when a queued save actually reaches the backend', asyn
   await tick();
   h.state = {
     ...h.state,
-    items: Array.from({length: 20}, (_, i) => ({
+    items: Array.from({length: WATCHLIST_MAX_ASSETS}, (_, i) => ({
       ...btc,
       id: `coin:unknown-${i}`,
       selector: {coin: `unknown-${i}`},

@@ -5,6 +5,7 @@ import type {
   PriceAlertThreshold,
 } from '../../api/price-alerts/price-alerts.types';
 import {t} from 'i18next';
+import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import type {Effect} from '../../store';
 import type {
   WatchlistCoin,
@@ -35,7 +36,10 @@ export const showWatchlistFull =
       showBottomNotificationModal({
         type: 'info',
         title: t('Watchlist is full'),
-        message: t('You can watch up to 20 coins. Remove one to add another.'),
+        message: t(
+          'You can watch up to {{limit}} coins. Remove one to add another.',
+          {limit: WATCHLIST_MAX_ASSETS},
+        ),
         modalLibrary: 'bottom-sheet',
         enableBackdropDismiss: true,
         actions: [{text: t('OK'), primary: true, action: () => {}}],
@@ -49,7 +53,7 @@ export const canAddWatchlistCoin =
     if (getState().WATCHLIST.alertSheet) {
       return false;
     }
-    if (getState().WATCHLIST.items.length >= 20) {
+    if (getState().WATCHLIST.items.length >= WATCHLIST_MAX_ASSETS) {
       dispatch(showWatchlistFull());
       return false;
     }
@@ -64,6 +68,14 @@ export const addCoinFromUi =
     try {
       const added = dispatch(addWatchlistCoin(coin));
       if (added) {
+        if (context === 'GlobalSelect') {
+          dispatch(
+            updateWatchlist({
+              ...getState().WATCHLIST,
+              lastAdded: {id: coin.id, nonce: Date.now()},
+            }),
+          );
+        }
         dispatch(
           Analytics.track('Watchlist Asset Added', {
             coin: coin.symbol.toLowerCase(),
@@ -127,25 +139,22 @@ export const openPriceAlert =
     afterAdd = false,
   ): Effect =>
   (dispatch, getState) => {
-    if (!selectAlertsAvailable(getState())) {
-      if (afterAdd) {
-        dispatch(
-          updateWatchlist({
-            ...getState().WATCHLIST,
-            lastAdded: {id: coin.id, nonce: Date.now()},
-          }),
-        );
-      }
+    const state = getState();
+    if (!selectAlertsAvailable(state)) return;
+    if (
+      afterAdd &&
+      (state.WATCHLIST.alertSheet ||
+        !state.WATCHLIST.items.some(item => item.id === coin.id))
+    )
       return;
-    }
     dispatch(
       updateWatchlist({
-        ...getState().WATCHLIST,
+        ...state.WATCHLIST,
         alertSheet: {
           coin,
           context,
           afterAdd,
-          isEdit: !!selectAlertContext(getState())?.alerts[coin.id],
+          isEdit: !!selectAlertContext(state)?.alerts[coin.id],
           open: true,
           nonce: Date.now(),
         },
@@ -173,25 +182,23 @@ export const finishPriceAlert = (): Effect => (dispatch, getState) => {
   if (!state.alertSheet || state.alertSheet.open) {
     return;
   }
-  const {coin, afterAdd, saved, context} = state.alertSheet;
+  const {saved, context} = state.alertSheet;
   dispatch(
     updateWatchlist({
       ...state,
       alertSheet: undefined,
-      ...(afterAdd ? {lastAdded: {id: coin.id, nonce: Date.now()}} : {}),
       ...(saved ? {pendingNotificationPrompt: context} : {}),
     }),
   );
 };
 
 export const consumeWatchlistAddition =
-  (): Effect<WatchlistState['lastAdded']> => (dispatch, getState) => {
+  (): Effect<WatchlistCoin | undefined> => (dispatch, getState) => {
     const state = getState().WATCHLIST;
     const addition = state.lastAdded;
-    if (addition) {
-      dispatch(updateWatchlist({...state, lastAdded: undefined}));
-    }
-    return addition;
+    if (!addition) return;
+    dispatch(updateWatchlist({...state, lastAdded: undefined}));
+    return state.items.find(item => item.id === addition.id);
   };
 
 export const removeCoinFromUi =

@@ -2412,7 +2412,7 @@
   "You can import this wallet into other devices through the BitPay scanner.": "Sie können diese Wallet über den BitPay-Scanner in andere Geräte importieren.",
   "You can now return to the dApp": "Sie können jetzt zur dApp zurückkehren",
   "You can try to speed it up by using a higher fee": "Sie können versuchen, den Vorgang zu beschleunigen, indem Sie eine höhere Gebühr entrichten",
-  "You can watch up to 20 coins. Remove one to add another.": "Sie können bis zu 20 Währungen beobachten. Entfernen Sie eine, um eine weitere hinzuzufügen.",
+  "You can watch up to {{limit}} coins. Remove one to add another.": "Sie können bis zu {{limit}} Währungen beobachten. Entfernen Sie eine, um eine weitere hinzuzufügen.",
   "You cannot add new wallets to a TSS wallet key. To create another wallet, please start a new TSS wallet setup.": "Zu einem TSS-Wallet-Schlüssel können keine neuen Wallets hinzugefügt werden. Starten Sie eine neue TSS-Wallet-Einrichtung, um ein weiteres Wallet zu erstellen.",
   "You currently don't have any wallets capable of sending this payment. Would you like to import one?": "Sie haben derzeit keine Wallets, die diese Zahlung senden können. Möchten Sie eines importieren?",
   "You do not have any funds to send.": "Sie haben kein Geld zu versenden.",

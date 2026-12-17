@@ -1,5 +1,6 @@
 import type {AnyAction} from 'redux';
 import {createTransform} from 'redux-persist';
+import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
   DEFAULT_WATCHLIST,
   buildCoinCatalog,
@@ -19,7 +20,7 @@ const initialCatalog = buildCoinCatalog(SupportedCurrencyOptions, {
   tokenDataByAddress: {},
 });
 export const initialWatchlistState: WatchlistState = {
-  items: DEFAULT_WATCHLIST.map(
+  items: DEFAULT_WATCHLIST.slice(0, WATCHLIST_MAX_ASSETS).map(
     symbol => initialCatalog.fromSelector({coin: symbol})!,
   ),
   contexts: {},

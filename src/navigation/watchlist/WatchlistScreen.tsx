@@ -1,10 +1,4 @@
-import React, {
-  useCallback,
-  useLayoutEffect,
-  useState,
-  useEffect,
-  useRef,
-} from 'react';
+import React, {useCallback, useLayoutEffect, useState, useRef} from 'react';
 import {View, FlatList} from 'react-native';
 import {useFocusEffect, useNavigation} from '@react-navigation/native';
 import ReorderableList from 'react-native-reorderable-list';
@@ -24,6 +18,7 @@ import {WatchlistNotificationsBanner} from './WatchlistNotifications';
 import {
   canAddWatchlistCoin,
   consumeWatchlistAddition,
+  openPriceAlert,
   reorderFromUi,
 } from './watchlistUi.effects';
 import {EditableWatchlistRow, WatchlistRow} from './WatchlistRow';
@@ -47,30 +42,29 @@ export default function WatchlistScreen() {
   const items = useAppSelector(state => state.WATCHLIST.items);
   const rows = useWatchlistRows();
   const listRef = useRef<FlatList>(null);
-  const lastAdded = useAppSelector(state => state.WATCHLIST.lastAdded);
-  const [highlighted, setHighlighted] = useState<typeof lastAdded>();
-  useEffect(() => {
-    if (!lastAdded) {
-      return;
-    }
-    const addition = dispatch(consumeWatchlistAddition());
-    if (addition) setHighlighted(addition);
-  }, [dispatch, lastAdded]);
-  useEffect(() => {
-    if (!highlighted) return;
-    const scroll = setTimeout(
-      () => listRef.current?.scrollToEnd({animated: true}),
-      100,
-    );
-    const clear = setTimeout(() => setHighlighted(undefined), 1500);
-    return () => {
-      clearTimeout(scroll);
-      clearTimeout(clear);
-    };
-  }, [highlighted]);
+  const [highlighted, setHighlighted] = useState<string>();
   useFocusEffect(
     useCallback(() => {
       void dispatch(syncPriceAlerts());
+      const added = dispatch(consumeWatchlistAddition());
+      if (!added) return;
+      setHighlighted(added.id);
+      const scroll = setTimeout(
+        () => listRef.current?.scrollToEnd({animated: true}),
+        100,
+      );
+      // Wait for the native picker to dismiss before presenting another sheet.
+      const prompt = setTimeout(
+        () => dispatch(openPriceAlert(added, 'Watchlist', true)),
+        700,
+      );
+      const clear = setTimeout(() => setHighlighted(undefined), 1500);
+      return () => {
+        clearTimeout(scroll);
+        clearTimeout(prompt);
+        clearTimeout(clear);
+        setHighlighted(undefined);
+      };
     }, [dispatch]),
   );
   useLayoutEffect(() => {
@@ -121,7 +115,7 @@ export default function WatchlistScreen() {
       <WatchlistRow
         coin={item}
         row={rows[index]}
-        highlighted={highlighted?.id === item.id}
+        highlighted={highlighted === item.id}
       />
     );
   return (

@@ -2421,7 +2421,7 @@
   "You can import this wallet into other devices through the BitPay scanner.": "Вы можете импортировать этот кошелёк на другие устройства с помощью сканера BitPay.",
   "You can now return to the dApp": "Теперь вы можете вернуться в dApp",
   "You can try to speed it up by using a higher fee": "Вы можете попробовать ускорить транзакцию, повысив комиссию",
-  "You can watch up to 20 coins. Remove one to add another.": "Можно отслеживать до 20 монет. Удалите одну, чтобы добавить другую.",
+  "You can watch up to {{limit}} coins. Remove one to add another.": "Можно отслеживать до {{limit}} монет. Удалите одну, чтобы добавить другую.",
   "You cannot add new wallets to a TSS wallet key. To create another wallet, please start a new TSS wallet setup.": "К ключу TSS-кошелька нельзя добавлять новые кошельки. Чтобы создать еще один кошелёк, запустите новую настройку TSS-кошелька.",
   "You currently don't have any wallets capable of sending this payment. Would you like to import one?": "У вас нет кошельков, с которых можно отправить этот платеж. Хотите импортировать кошелёк?",
   "You do not have any funds to send.": "Недостаточно денежных средств для отправки.",
