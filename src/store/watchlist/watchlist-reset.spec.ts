@@ -43,11 +43,6 @@ const malformedStates: Array<[string, unknown]> = [
   ['row is null', {...validSavedState, items: [null]}],
   ['row id is a number', {...validSavedState, items: [{id: 3}]}],
   ['sparse items', {...validSavedState, items: new Array(1)}],
-  ['row has no symbol', {...validSavedState, items: [without(btc, 'symbol')]}],
-  [
-    'row has a numeric symbol',
-    {...validSavedState, items: [{...btc, symbol: 7}]},
-  ],
   ['contexts missing', without(validSavedState, 'contexts')],
   ['contexts is an array', {...validSavedState, contexts: []}],
   ['contexts is a primitive', {...validSavedState, contexts: 'bad'}],
@@ -96,6 +91,34 @@ it.each(malformedStates)(
     expect(restored).not.toBe(initialWatchlistState);
     expect(restored!.items).not.toBe(initialWatchlistState.items);
     expect(restored!.contexts).not.toBe(initialWatchlistState.contexts);
+  },
+);
+
+it.each([undefined, 7, '', '  '])(
+  'repairs or skips only rows with invalid symbol %p, preserving pending work',
+  symbol => {
+    const saved = old();
+    const context = saved.contexts.identity;
+    context.pendingRemovals['native:ltc'] = {
+      itemId: 'coin:ltc',
+      selector: {coin: 'ltc'},
+      order: 23,
+    };
+    context.intents['coin:ltc'] = {kind: 'remove', order: 23};
+    const token = {chain: 'eth', tokenAddress: '0xunlisted'};
+    const eth = initialWatchlistState.items[1];
+    const restored = resetLegacyWatchlistState({
+      ...saved,
+      items: [
+        eth,
+        {...btc, symbol, id: selectorKey(token), selector: token},
+        {...btc, symbol},
+      ],
+    });
+    expect(restored.items).toEqual([eth, btc]);
+    expect(restored.contexts).toEqual(saved.contexts);
+    expect(restored.order).toBe(saved.order);
+    expect(restored.priceAlertsEnabled).toBe(false);
   },
 );
 

@@ -46,7 +46,7 @@ export const Analytics = (() => {
   let _isInitialized = false;
   let _initPromise: Promise<void> | null = null;
   let _isMergingUser = false;
-  let identityVersion = 0;
+  let pendingIdentity: {eid?: string; traits?: Record<string, any>} | undefined;
   let profile: {eid: string; properties: WatchlistProperties} | undefined;
 
   const syncProfile = () => {
@@ -129,19 +129,30 @@ export const Analytics = (() => {
         traits?: Record<string, any> | undefined,
       ): Effect<Promise<void>> =>
       async (_, getState) => {
-        // An account change can finish while Braze awaits native permissions.
-        const version = ++identityVersion;
-        const isCurrent = () => version === identityVersion;
-        await BrazeWrapper.identify(userEid, traits, isCurrent);
-        if (!isCurrent() || userEid !== selectMixpanelEid(getState())) {
-          return;
+        // Startup can identify the same account without traits while Braze
+        // is waiting for permissions. Carry its pending fields forward.
+        const attempt = {eid: userEid, traits};
+        if (
+          userEid &&
+          pendingIdentity?.eid === userEid &&
+          pendingIdentity.traits
+        ) {
+          attempt.traits = {...pendingIdentity.traits, ...traits};
         }
-        await MixpanelWrapper.identify(userEid);
-        if (isCurrent()) syncProfile();
+        pendingIdentity = attempt;
+        const isCurrent = () => pendingIdentity === attempt;
+        try {
+          await BrazeWrapper.identify(userEid, attempt.traits, isCurrent);
+          if (!isCurrent() || userEid !== selectMixpanelEid(getState())) return;
+          await MixpanelWrapper.identify(userEid);
+          if (isCurrent()) syncProfile();
+        } finally {
+          if (isCurrent()) pendingIdentity = undefined;
+        }
       },
 
     resetIdentity: () => {
-      identityVersion++;
+      pendingIdentity = undefined;
       profile = undefined;
       return MixpanelWrapper.reset();
     },

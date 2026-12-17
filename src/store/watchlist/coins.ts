@@ -144,6 +144,7 @@ export const buildCoinCatalog = (
       data.tokenDataByAddress[key]?.chain ||
       SUFFIX_CHAIN[key.split('_').pop() || ''];
     if (!CHAIN_ORDER.includes(chain) || !token.address) continue;
+    if (typeof token.symbol !== 'string' || !token.symbol.trim()) continue;
     const asset = {
       currencyAbbreviation: token.symbol.toLowerCase(),
       chain,

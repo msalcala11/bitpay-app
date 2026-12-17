@@ -61,15 +61,20 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
     if (
       !isRecord(item) ||
       !validId(item.id) ||
-      !isPriceAlertSelector(item.selector) ||
-      typeof item.symbol !== 'string' ||
-      !item.symbol.trim()
+      !isPriceAlertSelector(item.selector)
     )
       return fresh();
     const id = watchlistId(item.selector);
     changed ||= item.id !== id;
     rows.set(item.id, id);
-    items.push({...item, id} as WatchlistCoin);
+    // Display metadata can be damaged independently of the row's queued work.
+    let {symbol} = item;
+    if (typeof symbol !== 'string' || !symbol.trim()) {
+      changed = true;
+      symbol = initialCatalog.fromSelector(item.selector)?.symbol;
+      if (!symbol) continue;
+    }
+    items.push({...item, id, symbol} as WatchlistCoin);
   }
 
   const contexts: WatchlistState['contexts'] = {};

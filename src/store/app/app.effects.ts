@@ -460,6 +460,8 @@ const fetchInitialUserData = (): Effect<void> => async (dispatch, getState) => {
     logManager.info('App is paired with BitPayID, refreshing user data...');
 
     const {errors, data} = await UserApi.fetchInitialUserData(token);
+    const current = getState();
+    if (current.BITPAY_ID.apiToken[current.APP.network] !== token) return;
 
     // handle partial errors
     if (errors) {
@@ -1095,8 +1097,10 @@ export const setEmailNotifications =
     const _email = accepted ? email : null;
     dispatch(setEmailNotificationsAccepted(accepted, _email));
 
-    // Subscribe to incoming transaction notifications
+    // Logout or a newer preference can supersede this while wallets load.
+    const preference = getState().APP.emailNotifications;
     getAllWalletClients(keys).then(walletClients => {
+      if (getState().APP.emailNotifications !== preference) return;
       if (accepted && email) {
         const prefs = {
           email,

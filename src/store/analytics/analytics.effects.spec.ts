@@ -41,8 +41,8 @@ const profile = {
   price_alert_count: 0,
   price_alerts_enabled: true,
 };
-const identify = (id: string, paired = true) =>
-  (Analytics.identify(id) as any)(jest.fn(), () => ({
+const identify = (id: string, paired = true, traits?: Record<string, string>) =>
+  (Analytics.identify(id, traits) as any)(jest.fn(), () => ({
     APP: {network: 'livenet', brazeEid: id},
     BITPAY_ID: {
       user: {livenet: paired ? {eid: id} : null},
@@ -117,6 +117,37 @@ it('keeps the push identity on a logged-out launch without identifying the previ
   expect(mockIdentify).toHaveBeenCalledWith(anonymous);
 });
 
+it.each([undefined, {firstName: 'New'}])(
+  'preserves pending attributes during same-account identification with %p',
+  async update => {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const applied: Record<string, unknown> = {};
+    const identifyBraze = async (traits?: object, current?: () => boolean) => {
+      if (current?.()) Object.assign(applied, traits);
+    };
+    jest
+      .mocked(BrazeWrapper.identify)
+      .mockImplementationOnce(async (_, traits, current) => {
+        await wait;
+        await identifyBraze(traits, current);
+      })
+      .mockImplementationOnce((_, traits, current) =>
+        identifyBraze(traits, current),
+      );
+    const traits = {firstName: 'Old', email: 'user@example.test'};
+    const account = identify('A', true, traits);
+    const startup = identify('A', true, update);
+    await startup;
+    release();
+    await account;
+    expect(applied).toEqual({...traits, ...update});
+    expect(mockIdentify.mock.calls).toEqual([['A']]);
+  },
+);
+
 it('ignores identification still waiting for Braze when accounts switch', async () => {
   let release!: () => void;
   jest.mocked(BrazeWrapper.identify).mockReturnValueOnce(
@@ -124,8 +155,9 @@ it('ignores identification still waiting for Braze when accounts switch', async 
       release = resolve;
     }),
   );
-  const stale = identify('A');
+  const stale = identify('A', true, {email: 'a@example.test'});
   await identify('B');
+  expect(jest.mocked(BrazeWrapper.identify).mock.calls[1][1]).toBeUndefined();
   release();
   await stale;
   Analytics.watchlistProfile('B', profile);
@@ -141,7 +173,7 @@ it('invalidates pending Braze identification and the cached profile on logout', 
     }),
   );
   Analytics.watchlistProfile('A', profile);
-  const stale = identify('A');
+  const stale = identify('A', true, {email: 'a@example.test'});
   const isCurrent = jest.mocked(BrazeWrapper.identify).mock.calls[0][2]!;
   expect(isCurrent()).toBe(true);
   await Analytics.resetIdentity();
@@ -151,6 +183,7 @@ it('invalidates pending Braze identification and the cached profile on logout', 
   expect(mockIdentify).not.toHaveBeenCalled();
   expect(mockSet).not.toHaveBeenCalled();
   await identify('A');
+  expect(jest.mocked(BrazeWrapper.identify).mock.calls[1][1]).toBeUndefined();
   expect(mockSet).not.toHaveBeenCalled();
 });
 

@@ -89,8 +89,8 @@ export const mergeBrazeUser =
 export const startBitPayIdAnalyticsInit =
   (user: BasicUserInfo): Effect<void> =>
   async (dispatch, getState) => {
-    const {APP} = getState();
-    const acceptedEmailNotifications = !!APP.emailNotifications?.accepted;
+    const {APP, BITPAY_ID} = getState();
+    const token = BITPAY_ID.apiToken[APP.network];
 
     if (user) {
       const {eid, name} = user;
@@ -110,6 +110,16 @@ export const startBitPayIdAnalyticsInit =
         }
       }
 
+      const stillPaired = () => {
+        const state = getState();
+        return (
+          !!token &&
+          state.APP.network === APP.network &&
+          state.BITPAY_ID.apiToken[APP.network] === token &&
+          state.BITPAY_ID.user[APP.network]?.eid === eid
+        );
+      };
+      if (!stillPaired()) return;
       const previousBrazeEid = APP.brazeEid;
       dispatch(setBrazeEid(eid));
       await dispatch(
@@ -120,6 +130,7 @@ export const startBitPayIdAnalyticsInit =
         }),
       );
 
+      if (!stillPaired()) return;
       const brazeEidChanged = !!previousBrazeEid && previousBrazeEid !== eid;
 
       if (brazeEidChanged && isAnonymousBrazeEid(previousBrazeEid)) {
@@ -138,6 +149,7 @@ export const startBitPayIdAnalyticsInit =
         }
         await sleep(5000);
         Analytics.endMergingUser();
+        if (!stillPaired()) return;
       }
 
       // Logout keeps the BitPay ID EID, so the EID only changes here: from the
@@ -150,8 +162,9 @@ export const startBitPayIdAnalyticsInit =
         );
       }
 
-      // Set email notifications and push notifications after Braze EID is set
-      dispatch(setEmailNotifications(acceptedEmailNotifications, email));
+      if (!stillPaired()) return;
+      const accepted = !!getState().APP.emailNotifications?.accepted;
+      dispatch(setEmailNotifications(accepted, email));
     }
   };
 
@@ -669,6 +682,8 @@ export const startPairAndLoadUser =
       const token = BITPAY_ID.apiToken[APP.network];
 
       const {errors, data} = await UserApi.fetchInitialUserData(token);
+      const current = getState();
+      if (current.BITPAY_ID.apiToken[current.APP.network] !== token) return;
 
       // handle partial errors
       if (errors) {
@@ -755,6 +770,9 @@ export const startDisconnectBitPayId =
       );
     }
 
+    // Revoke profile ownership before SDK or cookie cleanup can yield.
+    dispatch(BitPayIdActions.bitPayIdDisconnected(APP.network));
+    dispatch(setEmailNotificationsAccepted(false, null));
     try {
       await Analytics.resetIdentity();
     } catch (err: any) {
@@ -779,12 +797,10 @@ export const startDisconnectBitPayId =
       );
     }
 
-    dispatch(BitPayIdActions.bitPayIdDisconnected(APP.network));
     dispatch(SumSubActions.resetKyc(APP.network));
     dispatch(resetKycGetVerifiedModal());
     dispatch(ShopActions.clearedBillPayAccounts({network: APP.network}));
     dispatch(ShopActions.clearedBillPayPayments({network: APP.network}));
-    dispatch(setEmailNotificationsAccepted(false, null)); // Only uncheck accepted, keep subscription status
     ongoingProcessManager.hide();
   };
 
