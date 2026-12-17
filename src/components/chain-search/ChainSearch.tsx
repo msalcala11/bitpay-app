@@ -38,9 +38,21 @@ import {TouchableOpacity} from '@components/base/TouchableOpacity';
 
 type SearchableWallet = Wallet | WalletRowProps;
 
+const searchIconSize = 16;
+const searchIconMargin = 14;
+
 const styles = StyleSheet.create({
   searchIconContainer: {
-    margin: 14,
+    margin: searchIconMargin,
+  },
+  searchIconOverlay: {
+    position: 'absolute',
+    start: 0,
+  },
+  searchInput: {
+    alignSelf: 'stretch',
+    paddingStart: searchIconSize + 2 * searchIconMargin,
+    paddingEnd: searchIconMargin,
   },
   searchFilterContainer: {
     minWidth: 60,
@@ -62,16 +74,6 @@ const styles = StyleSheet.create({
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-  },
-  leftSideContainer: {
-    flexDirection: 'row',
-    display: 'flex',
-    justifyContent: 'flex-start',
-    alignItems: 'center',
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: 'auto',
-    paddingRight: 35,
   },
   searchFilterLabelContainer: {
     marginLeft: 15,
@@ -121,11 +123,6 @@ export const RowFilterContainer: React.FC<
 > = ({style, ...rest}) => (
   <View style={[styles.rowFilterContainer, style]} {...rest} />
 );
-
-const LeftSideContainer: React.FC<React.ComponentProps<typeof View>> = ({
-  style,
-  ...rest
-}) => <View style={[styles.leftSideContainer, style]} {...rest} />;
 
 export const SearchFilterLabelContainer: React.FC<
   React.ComponentProps<typeof View>
@@ -557,21 +554,20 @@ const SearchComponent = <T extends SearchableItem>({
         _SearchFilterContainer()
       ) : (
         <SearchRoundContainer>
-          <LeftSideContainer>
-            <SearchIconContainer>
-              <SearchSvg height={16} width={16} />
-            </SearchIconContainer>
-            <View>
-              <SearchRoundInput
-                autoCorrect={autoCorrect}
-                autoCapitalize={autoCapitalize}
-                placeholderTextColor={theme.dark ? Slate : Placeholder}
-                placeholder={t('Search')}
-                accessibilityLabel={t('Search')}
-                onChangeText={updateSearchResults}
-              />
-            </View>
-          </LeftSideContainer>
+          <SearchRoundInput
+            style={styles.searchInput}
+            autoCorrect={autoCorrect}
+            autoCapitalize={autoCapitalize}
+            placeholderTextColor={theme.dark ? Slate : Placeholder}
+            placeholder={t('Search')}
+            accessibilityLabel={t('Search')}
+            onChangeText={updateSearchResults}
+          />
+          <SearchIconContainer
+            pointerEvents="none"
+            style={styles.searchIconOverlay}>
+            <SearchSvg height={searchIconSize} width={searchIconSize} />
+          </SearchIconContainer>
           {hideFilter ? null : _SearchFilterContainer()}
         </SearchRoundContainer>
       )}
