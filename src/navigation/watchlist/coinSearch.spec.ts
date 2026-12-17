@@ -99,6 +99,24 @@ it('hides watched assets in browse and includes them in case- and whitespace-ins
   ).toEqual(expect.arrayContaining(['USDT', 'XUSDT']));
 });
 
+it('reuses rows across reordered or equivalent contracts and updates them when markets change', () => {
+  const btc = catalog.fromSelector({coin: 'btc'})!;
+  const eth = catalog.fromSelector({chain: 'eth', tokenAddress: '0xabc'})!;
+  const polygon = catalog.fromSelector({
+    chain: 'matic',
+    tokenAddress: '0xdef',
+  })!;
+  const other = catalog.fromSelector({chain: 'matic', tokenAddress: '0xabc'})!;
+  const before = indexWatchlistCoins(catalog, [btc, eth]);
+  expect(indexWatchlistCoins(catalog, [polygon, {...btc}])).toBe(before);
+  expect(indexWatchlistCoins(catalog, [eth, btc, polygon])).toBe(before);
+  const changed = indexWatchlistCoins(catalog, [btc, other]);
+  expect(changed).not.toBe(before);
+  expect(searchWatchlistCoins(changed, 'another')[0].watched).toBe(true);
+  expect(searchWatchlistCoins(changed, 'meta coin')[0].watched).toBe(false);
+  expect(indexWatchlistCoins(catalog, [])).toBe(rows);
+});
+
 it('reserves the first 20 visible browse rows and keeps the rest in market order', () => {
   const tokens = Array.from({length: 26}, (_, i) => token('CAT' + i, '0x' + i));
   const metadata: AssetMetadata = Object.fromEntries(

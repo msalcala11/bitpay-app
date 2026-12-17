@@ -42,24 +42,41 @@ const buildIndex = (catalog: CoinCatalog) => {
   }));
 };
 
-// The registry replaces the catalog when token lists or market data change.
-// Keep membership out of the cached rows so edits never invalidate the index.
-const indexes = new WeakMap<CoinCatalog, ReturnType<typeof buildIndex>>();
+// Keep the base index and just the last set of watched markets per catalog.
+type Rows = ReturnType<typeof buildIndex>;
+const indexes = new WeakMap<
+  CoinCatalog,
+  {
+    rows: Rows;
+    selection?: {markets: Set<string>; rows: Rows};
+  }
+>();
 
 export const indexWatchlistCoins = (
   catalog: CoinCatalog,
   items: WatchlistCoin[],
 ) => {
-  let rows = indexes.get(catalog);
-  if (!rows) {
-    rows = buildIndex(catalog);
-    indexes.set(catalog, rows);
+  let index = indexes.get(catalog);
+  if (!index) {
+    index = {rows: buildIndex(catalog)};
+    indexes.set(catalog, index);
   }
-  if (!items.length) return rows;
-  const watched = new Set(items.map(item => catalog.groupKey(item.selector)));
-  return rows.map(row =>
-    watched.has(row.coin.displayKey) ? {...row, watched: true} : row,
+  if (!items.length) return index.rows;
+  // Alert sync can replace or reorder items without changing the picker's results.
+  const markets = new Set(items.map(item => catalog.groupKey(item.selector)));
+  const previous = index.selection;
+  if (
+    previous &&
+    previous.markets.size === markets.size &&
+    [...markets].every(key => previous.markets.has(key))
+  ) {
+    return previous.rows;
+  }
+  const rows = index.rows.map(row =>
+    markets.has(row.coin.displayKey) ? {...row, watched: true} : row,
   );
+  index.selection = {markets, rows};
+  return rows;
 };
 
 export const searchWatchlistCoins = (

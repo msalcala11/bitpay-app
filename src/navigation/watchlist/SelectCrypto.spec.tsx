@@ -1,10 +1,13 @@
 import React from 'react';
+import {FlatList} from 'react-native';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import {StackRouter} from '@react-navigation/native';
 import SelectCrypto from './SelectCrypto';
 import {getCoinCatalog} from '../../store/watchlist/coin-registry';
 import {tokenManager} from '../../managers/TokenManager';
 import {fetchAssetMetadata} from '../../store/watchlist/asset-metadata';
+import {PriceAlertQueue} from '../../store/watchlist/price-alerts.queue';
+import type {WatchlistState} from '../../store/watchlist/watchlist.models';
 import {addCoinFromUi, openPriceAlert} from './watchlistUi.effects';
 
 let mockItems: any[] = [];
@@ -194,7 +197,7 @@ it('shows No Results for an unmatched search and restores browse when cleared', 
   expect(view.getByLabelText('Bitcoin BTC')).toBeTruthy();
 });
 
-it('pages browse and search independently while keeping later tokens searchable', () => {
+const loadPagedTokens = () => {
   const tokens = Array.from({length: 225}, (_, i) => ({
     address: '0x' + i.toString(16).padStart(40, '0'),
     name: 'Test token ' + i,
@@ -207,8 +210,73 @@ it('pages browse and search independently while keeping later tokens searchable'
       tokens.map(token => [token.address + '_e', token]),
     ),
   });
+};
+
+it.each(['', 'test'])(
+  'keeps page two and the scroll position after an unchanged alert sync (query "%s")',
+  async query => {
+    loadPagedTokens();
+    mockItems = [getCoinCatalog().fromSelector({coin: 'btc'})!];
+    let state: WatchlistState = {
+      items: mockItems,
+      contexts: {},
+      order: 0,
+      priceAlertsEnabled: true,
+      permissionPromptShown: false,
+      permissionAllowed: false,
+    };
+    const listAlerts = jest.fn(async () => ({
+      registration: {registered: false as const},
+      alerts: [],
+    }));
+    const queue = new PriceAlertQueue({
+      read: () => state,
+      write: value => {
+        state = value;
+        mockItems = value.items;
+      },
+      catalog: getCoinCatalog,
+      getBrazeDeviceId: async () => null,
+      environment: () => ({context: 'a', pushEnabled: false, currency: 'USD'}),
+      api: () => ({
+        list: listAlerts,
+        register: jest.fn(),
+        remove: jest.fn(),
+        save: jest.fn(),
+      }),
+    });
+    const scroll = jest
+      .spyOn(FlatList.prototype, 'scrollToOffset')
+      .mockImplementation(() => {});
+    const original = mockItems;
+    const view = render(<SelectCrypto />);
+    const list = view.UNSAFE_getByType(FlatList);
+    if (query) fireEvent.changeText(view.getByTestId('search'), query);
+    act(() => list.props.onEndReached());
+    const secondPage = list.props.data;
+    expect(secondPage).toHaveLength(200);
+    scroll.mockClear();
+    await act(async () => {
+      await queue.sync();
+    });
+    expect(listAlerts).toHaveBeenCalledTimes(1);
+    expect(mockItems).toEqual(original);
+    view.rerender(<SelectCrypto />);
+    expect(list.props.data).toHaveLength(200);
+    expect(list.props.data).toBe(secondPage);
+    expect(scroll).not.toHaveBeenCalled();
+
+    mockItems = [getCoinCatalog().fromSelector({coin: 'eth'})!];
+    view.rerender(<SelectCrypto />);
+    expect(list.props.data).toHaveLength(100);
+    expect(scroll).toHaveBeenCalledWith({offset: 0, animated: false});
+  },
+);
+
+it('pages browse and search independently while keeping later tokens searchable', () => {
+  loadPagedTokens();
   const view = render(<SelectCrypto />);
-  const list = view.UNSAFE_getByType(require('react-native').FlatList);
+  const list = view.UNSAFE_getByType(FlatList);
   const more = () => act(() => list.props.onEndReached());
   const search = (text: string) =>
     fireEvent.changeText(view.getByTestId('search'), text);
