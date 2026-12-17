@@ -39,6 +39,18 @@ export const assetKey = (asset: WatchlistAsset) =>
       ? address(asset.chain.toLowerCase(), asset.tokenAddress)
       : coinSymbol(asset.currencyAbbreviation)
   }`;
+export const isWatchlistImage = (
+  value: unknown,
+): value is WatchlistCoin['image'] =>
+  typeof value === 'object' &&
+  value !== null &&
+  !Array.isArray(value) &&
+  ('uri' in value
+    ? typeof value.uri === 'string'
+    : 'builtin' in value &&
+      typeof value.builtin === 'string' &&
+      !!value.builtin.trim());
+
 export const isPriceAlertSelector = (
   value: unknown,
 ): value is PriceAlertSelector =>

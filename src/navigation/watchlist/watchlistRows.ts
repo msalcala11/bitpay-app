@@ -3,7 +3,7 @@ import type {
   WatchlistAsset,
   WatchlistCoin,
 } from '../../store/watchlist/watchlist.models';
-import type {CoinCatalog} from '../../store/watchlist/coins';
+import {isWatchlistImage, type CoinCatalog} from '../../store/watchlist/coins';
 import {getCoinCatalog} from '../../store/watchlist/coin-registry';
 import {
   getFiatRateSeriesCacheKey,
@@ -20,14 +20,15 @@ import {
 } from '../../utils/helper-methods';
 import type {ExchangeRateItemProps} from '../tabs/home/components/exchange-rates/ExchangeRateItem';
 
-export const watchlistImage = (coin: Pick<WatchlistCoin, 'image'>) =>
-  'uri' in coin.image
-    ? coin.image.uri
-    : SupportedCurrencyOptions.find(
-        option =>
-          'builtin' in coin.image &&
-          option.currencyAbbreviation === coin.image.builtin,
-      )?.img || '';
+export const watchlistImage = ({image}: Pick<WatchlistCoin, 'image'>) => {
+  if (!isWatchlistImage(image)) return '';
+  if ('uri' in image) return image.uri;
+  return (
+    SupportedCurrencyOptions.find(
+      option => option.currencyAbbreviation === image.builtin,
+    )?.img || ''
+  );
+};
 export const watchlistAsset = (
   coin: WatchlistCoin,
   catalog: CoinCatalog = getCoinCatalog(),

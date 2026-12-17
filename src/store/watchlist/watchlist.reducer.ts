@@ -5,6 +5,7 @@ import {
   DEFAULT_WATCHLIST,
   buildCoinCatalog,
   isPriceAlertSelector,
+  isWatchlistImage,
   watchlistCoin,
   watchlistId,
 } from './coins';
@@ -35,6 +36,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const validId = (id: unknown): id is string =>
   typeof id === 'string' && (id.startsWith('coin:') || id.startsWith('token:'));
+
+const hasText = (value: unknown): value is string =>
+  typeof value === 'string' && !!value.trim();
 
 // Re-key ticker-based rows and each identity's queued work using their stored
 // contracts. This must work before the token catalog or market metadata loads.
@@ -67,14 +71,27 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
     const id = watchlistId(item.selector);
     changed ||= item.id !== id;
     rows.set(item.id, id);
-    // Display metadata can be damaged independently of the row's queued work.
-    let {symbol} = item;
-    if (typeof symbol !== 'string' || !symbol.trim()) {
-      changed = true;
-      symbol = initialCatalog.fromSelector(item.selector)?.symbol;
-      if (!symbol) continue;
+    const {selector, symbol, name, image} = item;
+    if (hasText(symbol) && hasText(name) && isWatchlistImage(image)) {
+      items.push({id, selector, name, symbol, image});
+      continue;
     }
-    items.push({...item, id, symbol} as WatchlistCoin);
+    // Restore the display fields together without changing the saved selector
+    // or discarding any queued alert operations.
+    changed = true;
+    const known = initialCatalog.fromSelector(selector);
+    if (known) {
+      items.push({...known, id, selector});
+    } else if (hasText(symbol)) {
+      // Token lists load after rehydration and will refresh these fields.
+      items.push({
+        id,
+        selector,
+        symbol,
+        name: hasText(name) ? name : symbol,
+        image: isWatchlistImage(image) ? image : {uri: ''},
+      });
+    }
   }
 
   const contexts: WatchlistState['contexts'] = {};

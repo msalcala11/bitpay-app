@@ -94,6 +94,51 @@ it.each(malformedStates)(
   },
 );
 
+it.each([
+  {id: btc.id, selector: btc.selector},
+  {...btc, image: undefined},
+  {...btc, image: null, name: 'Old'},
+  {...btc, image: {uri: 42}},
+  {...btc, image: {builtin: ''}},
+  {...btc, name: 42},
+  {...btc, name: ' ', symbol: 'Old'},
+])(
+  'rehydrates a complete catalog row from damaged display data %p',
+  damaged => {
+    const saved = old();
+    saved.contexts.identity.alerts[btc.id] = {
+      alert: {
+        coin: 'btc',
+        assetKey: 'native:btc',
+        thresholdPct: 10,
+        code: 'USD',
+      },
+    };
+    saved.contexts.identity.intents[btc.id] = {kind: 'save', order: 23};
+    const eth = initialWatchlistState.items[1];
+    const restored = resetLegacyWatchlistState({
+      ...saved,
+      items: [eth, damaged],
+    });
+    expect(restored.items).toEqual([eth, btc]);
+    expect(restored.contexts).toEqual(saved.contexts);
+    expect(restored.order).toBe(saved.order);
+    expect(resetLegacyWatchlistState(restored)).toBe(restored);
+  },
+);
+
+it('keeps a listed token with a usable symbol until its catalog metadata loads', () => {
+  const selector = {chain: 'sol', tokenAddress: 'MintAbC'};
+  const id = selectorKey(selector);
+  const restored = resetLegacyWatchlistState({
+    ...old(),
+    items: [{id, selector, symbol: 'TOK', image: 42}],
+  });
+  expect(restored.items).toEqual([
+    {id, selector, symbol: 'TOK', name: 'TOK', image: {uri: ''}},
+  ]);
+});
+
 it.each([undefined, 7, '', '  '])(
   'repairs or skips only rows with invalid symbol %p, preserving pending work',
   symbol => {

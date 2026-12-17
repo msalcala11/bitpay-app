@@ -5,6 +5,10 @@ import {
 } from './watchlistRows';
 import buildHomeExchangeRateItems from '../tabs/home/homeExchangeRates';
 import {buildCoinCatalog} from '../../store/watchlist/coins';
+import {
+  initialWatchlistState,
+  resetLegacyWatchlistState,
+} from '../../store/watchlist/watchlist.reducer';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import {
   getFiatRateSeriesCacheKey,
@@ -25,6 +29,27 @@ jest.mock('../../utils/portfolio/displayCurrency', () => ({
     currencyAbbreviation,
   }: any) => rates[tokenAddress || currencyAbbreviation]?.[0]?.rate,
 }));
+
+it('renders the Home row when only Bitcoin’s ID and selector survived persistence', () => {
+  const {items} = resetLegacyWatchlistState({
+    ...initialWatchlistState,
+    items: [{id: 'coin:btc', selector: {coin: 'btc'}}],
+  });
+  const rows = buildWatchlistRows(items, {}, {}, 'USD', {});
+  expect(rows[0]).toMatchObject({
+    id: 'coin:btc',
+    currencyName: 'Bitcoin',
+    currencyAbbreviation: 'BTC',
+    img: watchlistImage(initialWatchlistState.items[0]),
+  });
+});
+
+it.each([undefined, null, 42, 'bad', {uri: 42}])(
+  'falls back to an empty image if a runtime row has invalid image data %p',
+  image => {
+    expect(watchlistImage({image} as any)).toBe('');
+  },
+);
 
 it('preserves the app’s built-in price and change calculation', () => {
   const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
