@@ -48,6 +48,7 @@ import {
 import {Analytics} from '../analytics/analytics.effects';
 import {reportVaultMigrationStatus} from '../vault-telemetry';
 import {BitPayIdEffects} from '../bitpay-id';
+import {accountGuard} from '../bitpay-id/account-request';
 import {SumSubEffects} from '../sumsub';
 import {zenledgerInitialize} from '../zenledger';
 import {Effect, RootState} from '../index';
@@ -459,9 +460,9 @@ const fetchInitialUserData = (): Effect<void> => async (dispatch, getState) => {
   try {
     logManager.info('App is paired with BitPayID, refreshing user data...');
 
+    const isCurrent = accountGuard(getState, network);
     const {errors, data} = await UserApi.fetchInitialUserData(token);
-    const current = getState();
-    if (current.BITPAY_ID.apiToken[current.APP.network] !== token) return;
+    if (!isCurrent()) return;
 
     // handle partial errors
     if (errors) {

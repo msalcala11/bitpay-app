@@ -155,7 +155,11 @@ import {
   setEmailNotifications,
 } from '../app/app.effects';
 import {selectMixpanelEid} from '../app/app.selectors';
-import {successPairingBitPayId} from './bitpay-id.actions';
+import {networkChanged} from '../app/app.actions';
+import {
+  successPairingBitPayId,
+  successFetchBasicInfo,
+} from './bitpay-id.actions';
 import {Analytics} from '../analytics/analytics.effects';
 
 const MockAuthApi = AuthApi as jest.Mocked<typeof AuthApi>;
@@ -199,6 +203,14 @@ const makeUser = (overrides = {}): any => ({
 const makeInitialData = (userOverrides = {}): any => ({
   basicInfo: makeUser(userOverrides),
 });
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => {
+    resolve = done;
+  });
+  return {promise, resolve};
+};
 
 const baseStore = () =>
   configureTestStore({
@@ -948,6 +960,99 @@ describe('startDisconnectBitPayId', () => {
     expect(store.getState().APP.brazeEid).toBe('eid-abc');
   });
 
+  it.each(['during', 'after'])(
+    'discards pending pairing and profile responses %s logout cleanup',
+    async timing => {
+      const store = pairedStore();
+      const pair = deferred<string>();
+      const profile = deferred<any>();
+      MockAuthApi.pair.mockReturnValueOnce(pair.promise);
+      MockAuthApi.fetchSession.mockResolvedValue(makeSession());
+      MockUserApi.fetchBasicInfo.mockReturnValueOnce(profile.promise);
+      const pairing = store.dispatch(
+        startPairAndLoadUser(Network.mainnet, 'test'),
+      );
+      const refreshing = store.dispatch(startFetchBasicInfo('token-A'));
+      const finish = async () => {
+        pair.resolve('late-token');
+        profile.resolve(makeUser());
+        await Promise.all([pairing, refreshing]);
+      };
+      if (timing === 'during') {
+        jest.mocked(clearAllCookiesEverywhere).mockImplementationOnce(finish);
+      }
+      await store.dispatch(startDisconnectBitPayId());
+      if (timing === 'after') await finish();
+      expect(store.getState().BITPAY_ID.apiToken[Network.mainnet]).toBeNull();
+      expect(store.getState().BITPAY_ID.user[Network.mainnet]).toBeNull();
+      expect(MockUserApi.fetchInitialUserData).not.toHaveBeenCalled();
+      expect(Analytics.identify).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not clear the newer account if a previous logout is still fetching its session', async () => {
+    const store = pairedStore();
+    const session = deferred<any>();
+    MockAuthApi.fetchSession.mockReturnValueOnce(session.promise);
+    const logout = store.dispatch(startDisconnectBitPayId());
+    store.dispatch(successPairingBitPayId(Network.mainnet, 'new-token'));
+    store.dispatch(
+      successFetchBasicInfo(Network.mainnet, makeUser({eid: 'current'})),
+    );
+    session.resolve(makeSession({isAuthenticated: true}));
+    await logout;
+    expect(store.getState().BITPAY_ID.apiToken[Network.mainnet]).toBe(
+      'new-token',
+    );
+    expect(store.getState().BITPAY_ID.user[Network.mainnet]?.eid).toBe(
+      'current',
+    );
+    expect(MockAuthApi.logout).not.toHaveBeenCalled();
+    expect(Analytics.resetIdentity).not.toHaveBeenCalled();
+    expect(clearAllCookiesEverywhere).not.toHaveBeenCalled();
+  });
+
+  it('lets only the latest pairing write a token, even if the earlier one finishes first', async () => {
+    const store = pairedStore();
+    const first = deferred<string>();
+    const second = deferred<string>();
+    MockAuthApi.pair
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    MockUserApi.fetchInitialUserData.mockRejectedValueOnce(
+      new Error('offline'),
+    );
+    const older = store.dispatch(
+      startPairAndLoadUser(Network.mainnet, 'first'),
+    );
+    const newer = store.dispatch(
+      startPairAndLoadUser(Network.mainnet, 'second'),
+    );
+    first.resolve('older');
+    await older;
+    expect(store.getState().BITPAY_ID.apiToken[Network.mainnet]).toBe(
+      'token-A',
+    );
+    second.resolve('newer');
+    await newer;
+    expect(store.getState().BITPAY_ID.apiToken[Network.mainnet]).toBe('newer');
+    expect(MockUserApi.fetchInitialUserData).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a pairing response after the active network changes', async () => {
+    const store = pairedStore();
+    const pair = deferred<string>();
+    MockAuthApi.pair.mockReturnValueOnce(pair.promise);
+    const task = store.dispatch(startPairAndLoadUser(Network.mainnet, 'test'));
+    store.dispatch(networkChanged(Network.testnet));
+    pair.resolve('wrong-network');
+    await task;
+    expect(store.getState().BITPAY_ID.apiToken[Network.mainnet]).toBe(
+      'token-A',
+    );
+    expect(MockUserApi.fetchInitialUserData).not.toHaveBeenCalled();
+  });
+
   it('ignores a pending account response that arrives during cookie cleanup', async () => {
     const store = pairedStore();
     MockAuthApi.pair.mockResolvedValueOnce('token-A');
@@ -1009,6 +1114,37 @@ describe('startDisconnectBitPayId', () => {
 
 describe('startFetchBasicInfo', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it.each([
+    'logout',
+    'another account',
+    'network change',
+    'same token after logout',
+  ])('drops a late profile response after %s', async change => {
+    const store = pairedStore();
+    const profile = deferred<any>();
+    MockUserApi.fetchBasicInfo.mockReturnValueOnce(profile.promise);
+    const task = store.dispatch(startFetchBasicInfo('token-A'));
+    if (change === 'network change')
+      store.dispatch(networkChanged(Network.testnet));
+    else if (change === 'another account')
+      store.dispatch(successPairingBitPayId(Network.mainnet, 'token-B'));
+    else {
+      MockAuthApi.fetchSession.mockResolvedValue(makeSession());
+      await store.dispatch(startDisconnectBitPayId());
+      if (change === 'same token after logout')
+        store.dispatch(successPairingBitPayId(Network.mainnet, 'token-A'));
+    }
+    if (change !== 'logout')
+      store.dispatch(
+        successFetchBasicInfo(Network.mainnet, makeUser({eid: 'current'})),
+      );
+    profile.resolve(makeUser({eid: 'previous'}));
+    expect(await task).toBeUndefined();
+    expect(store.getState().BITPAY_ID.user[Network.mainnet]?.eid).toBe(
+      change === 'logout' ? undefined : 'current',
+    );
+  });
 
   it('returns user data and dispatches successFetchBasicInfo on success', async () => {
     const user = makeUser();
