@@ -6,7 +6,7 @@ import {checkNotifications, RESULTS} from 'react-native-permissions';
 import {useStore} from 'react-redux';
 import type {RootState} from '..';
 import type {AppDispatch} from '../../utils/hooks';
-import {subscribeCoinCatalog} from './coin-registry';
+import {loadCoinMarkets, subscribeCoinCatalog} from './coin-registry';
 import {
   seedDefaultWatchlist,
   syncPriceAlerts,
@@ -88,8 +88,13 @@ export const useWatchlistLifecycle = () => {
     const unsubscribeCoins = subscribeCoinCatalog(() =>
       dispatch(reconcileWatchlistCatalog()),
     );
+    // Yield before reading the full MMKV snapshot during startup.
+    const preload = setTimeout(() => {
+      void loadCoinMarkets();
+    }, 0);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
+        void loadCoinMarkets();
         void refresh();
       }
     });
@@ -97,6 +102,7 @@ export const useWatchlistLifecycle = () => {
     void refresh();
     return () => {
       disposed = true;
+      clearTimeout(preload);
       unsubscribe();
       unsubscribeCoins();
       subscription.remove();

@@ -2,6 +2,19 @@ import axios from 'axios';
 import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
 
 jest.mock('axios');
+const mockDisk = new Map<string, string | number>();
+const mockTrim = jest.fn();
+const mockWrite = jest.fn((key: string, value: string | number) =>
+  mockDisk.set(key, value),
+);
+jest.mock('react-native-mmkv', () => ({
+  MMKV: jest.fn(() => ({
+    getString: (key: string) => mockDisk.get(key),
+    getNumber: (key: string) => mockDisk.get(key),
+    set: mockWrite,
+    trim: mockTrim,
+  })),
+}));
 jest.mock('../../constants/config', () => ({
   ...jest.requireActual('../../constants/config'),
   BASE_MARKET_DATA_URL: 'https://test.example/bws/api',
@@ -15,7 +28,120 @@ const full = {
 };
 const get = jest.mocked(axios.get);
 beforeEach(() => {
+  mockDisk.clear();
+  mockWrite.mockClear();
+  mockTrim.mockClear();
   get.mockReset();
+});
+
+// Start a new JS session without clearing the simulated MMKV files.
+const restart = () => {
+  let cache!: typeof import('./asset-metadata');
+  let registry!: typeof import('./coin-registry');
+  jest.isolateModules(() => {
+    cache = require('./asset-metadata');
+    registry = require('./coin-registry');
+  });
+  return {...cache, ...registry};
+};
+
+it('rehydrates full metadata on restart and keeps the same catalog when the BWS version is unchanged', async () => {
+  jest.useFakeTimers();
+  try {
+    get.mockResolvedValueOnce({data: {updatedAt: 12, assets: full}});
+    await restart().loadCoinMarkets();
+    const next = restart();
+    await next.loadCoinMarkets();
+    const catalog = next.getCoinCatalog();
+    expect(catalog.metadata).toEqual(full);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(300001);
+    get.mockResolvedValueOnce({
+      data: {updatedAt: 12, assets: {'native:btc': btc}},
+    });
+    await Promise.all([next.loadCoinMarkets(), next.loadCoinMarkets()]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenLastCalledWith(
+      endpoint + '?scope=native',
+      expect.anything(),
+    );
+    expect(next.getCoinCatalog()).toBe(catalog);
+    expect(
+      mockWrite.mock.calls.filter(([key]) => key === endpoint),
+    ).toHaveLength(1);
+    expect(mockTrim).toHaveBeenCalledTimes(1);
+    expect(await restart().fetchAssetMetadata('all')).toEqual(full);
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('publishes stale disk data immediately, then replaces it only after the newer full response arrives', async () => {
+  mockDisk.set(endpoint, JSON.stringify({updatedAt: 1, assets: full}));
+  const newer = {...full, 'native:eth': {...btc, marketCapUsd: 999}};
+  let finish!: (value: any) => void;
+  const delayed = new Promise(resolve => {
+    finish = resolve;
+  });
+  get
+    .mockResolvedValueOnce({data: {updatedAt: 2, assets: {'native:btc': btc}}})
+    .mockReturnValueOnce(delayed as any);
+  const session = restart();
+  session.getCoinCatalog();
+  const changed = jest.fn();
+  const unsubscribe = session.subscribeCoinCatalog(changed);
+  const refresh = session.loadCoinMarkets();
+  expect(session.getCoinCatalog().metadata).toEqual(full);
+  expect(changed).toHaveBeenCalledTimes(1);
+  finish({data: {updatedAt: 2, assets: newer}});
+  await refresh;
+  expect(get.mock.calls.map(([path]) => path)).toEqual([
+    endpoint + '?scope=native',
+    endpoint,
+  ]);
+  expect(session.getCoinCatalog().metadata).toBe(newer);
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect(mockTrim).toHaveBeenCalledTimes(1);
+  expect(restart().cachedAssetMetadata()).toEqual(newer);
+  unsubscribe();
+});
+
+it('retains the last snapshot on offline, invalid or outdated refreshes', async () => {
+  mockDisk.set(endpoint, JSON.stringify({updatedAt: 3, assets: full}));
+  const session = restart();
+  const saved = session.cachedAssetMetadata();
+  expect(saved).toEqual(full);
+  get.mockRejectedValueOnce(new Error('offline'));
+  expect(await session.fetchAssetMetadata('all')).toBe(saved);
+  for (const data of [
+    {assets: []},
+    {updatedAt: 4, assets: {'native:btc': null}},
+    {updatedAt: 2, assets: {'native:btc': btc}},
+  ]) {
+    get
+      .mockResolvedValueOnce({
+        data: {updatedAt: 4, assets: {'native:btc': btc}},
+      })
+      .mockResolvedValueOnce({data});
+    expect(await session.fetchAssetMetadata('all')).toBe(saved);
+  }
+  expect(mockWrite).not.toHaveBeenCalled();
+  expect(mockTrim).not.toHaveBeenCalled();
+});
+
+it('recovers from damaged MMKV data and keeps working if storage is unavailable', async () => {
+  mockDisk.set(endpoint, '{broken');
+  mockWrite.mockImplementationOnce(() => {
+    throw new Error('full');
+  });
+  get.mockResolvedValueOnce({data: {updatedAt: 1, assets: full}});
+  const session = restart();
+  expect(session.cachedAssetMetadata()).toBeUndefined();
+  expect(await session.fetchAssetMetadata('all')).toBe(full);
+  expect(await session.fetchAssetMetadata('all')).toBe(full);
+  expect(get).toHaveBeenCalledTimes(1);
 });
 
 it('requests only native coins when seeding and leaves the full catalog unloaded', async () => {

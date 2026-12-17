@@ -11,6 +11,7 @@ import {
   watchlistReducer,
 } from './watchlist.reducer';
 import {fetchAssetMetadata} from './asset-metadata';
+import {loadCoinMarkets} from './coin-registry';
 import {emptyAlertContext} from './watchlist.models';
 import {savePriceAlert, priceAlertsContextKey} from './watchlist.effects';
 import {buildCoinCatalog, selectorKey} from './coins';
@@ -49,6 +50,7 @@ jest.mock('../../lib/Braze', () => ({
   BrazeWrapper: {getDeviceId: jest.fn()},
 }));
 jest.mock('./coin-registry', () => ({
+  loadCoinMarkets: jest.fn(),
   getCoinCatalog: () => mockCatalog,
   subscribeCoinCatalog: () => () => {},
 }));
@@ -141,6 +143,27 @@ beforeEach(() => {
   }) as any);
 });
 afterEach(() => jest.restoreAllMocks());
+
+it('preloads markets after startup and checks again on foreground without blocking initialization', async () => {
+  jest.useFakeTimers();
+  try {
+    const view = render(<LifecycleProbe />);
+    expect(loadCoinMarkets).not.toHaveBeenCalled();
+    await act(async () => {
+      jest.advanceTimersByTime(0);
+      await tick();
+    });
+    expect(loadCoinMarkets).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      foreground('active');
+      await tick();
+    });
+    expect(loadCoinMarkets).toHaveBeenCalledTimes(2);
+    view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 describe('initial watchlist order', () => {
   const initial = initialWatchlistState.items;

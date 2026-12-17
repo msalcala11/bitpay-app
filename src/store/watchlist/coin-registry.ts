@@ -1,6 +1,6 @@
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import {tokenManager, type TokenData} from '../../managers/TokenManager';
-import {fetchAssetMetadata} from './asset-metadata';
+import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
 import {buildCoinCatalog} from './coins';
 
 let source: TokenData = {tokenOptionsByAddress: {}, tokenDataByAddress: {}};
@@ -38,8 +38,11 @@ export const subscribeCoinCatalog = (listener: () => void) => {
   };
 };
 
-// Fetch only on demand. A token list or market snapshot can arrive first.
+// Publish the disk snapshot before waiting for a stale check. Token lists may
+// finish loading on either side of the request.
 export const loadCoinMarkets = async () => {
+  const saved = cachedAssetMetadata();
+  if (saved) rebuild(tokenManager.getTokenOptions(), saved);
   const metadata = await fetchAssetMetadata('all');
   if (metadata) rebuild(tokenManager.getTokenOptions(), metadata);
 };
