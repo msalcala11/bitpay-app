@@ -82,7 +82,7 @@ jest.mock('../analytics/analytics.effects', () => ({
 }));
 
 jest.mock('../app/app.effects', () => ({
-  movePushNotificationsSubscription: jest.fn(() => () => Promise.resolve()),
+  syncWalletPushSubscriptions: jest.fn(() => () => Promise.resolve()),
   setEmailNotifications: jest.fn(() => ({type: 'APP/SET_EMAIL_NOTIFICATIONS'})),
   submitDeviceEvent: jest.fn(() => () => Promise.resolve()),
 }));
@@ -151,7 +151,7 @@ import {cloudflareChallengeManager} from '../../managers/CloudflareChallengeMana
 import * as helperMethods from '../../utils/helper-methods';
 import {isAnonymousBrazeEid} from '../../utils/braze';
 import {
-  movePushNotificationsSubscription,
+  syncWalletPushSubscriptions,
   setEmailNotifications,
 } from '../app/app.effects';
 import {selectMixpanelEid} from '../app/app.selectors';
@@ -169,8 +169,7 @@ const MockGetPasskeyStatus = getPasskeyStatus as jest.Mock;
 const MockSignInWithPasskey = signInWithPasskey as jest.Mock;
 const MockCloudflarePresent = cloudflareChallengeManager.present as jest.Mock;
 const MockIsAnonymousBrazeEid = isAnonymousBrazeEid as jest.Mock;
-const MockMovePushNotificationsSubscription =
-  movePushNotificationsSubscription as jest.Mock;
+const mockPushSync = syncWalletPushSubscriptions as jest.Mock;
 const MockBitPayIdApiCall = BitPayIdApi.apiCall as jest.Mock;
 const MockAnalyticsEndMergingUser = Analytics.endMergingUser as jest.Mock;
 const MockSleep = jest
@@ -405,13 +404,47 @@ describe('startBitPayIdAnalyticsInit', () => {
 
   it('checks ownership again after moving push subscriptions', async () => {
     const store = pairedStore('previous-account');
-    MockMovePushNotificationsSubscription.mockReturnValueOnce(() =>
+    mockPushSync.mockReturnValueOnce(() =>
       store.dispatch(startDisconnectBitPayId()),
     );
     MockAuthApi.fetchSession.mockResolvedValue(makeSession());
     await store.dispatch(startBitPayIdAnalyticsInit(makeUser()));
-    expect(MockMovePushNotificationsSubscription).toHaveBeenCalled();
+    expect(mockPushSync).toHaveBeenCalled();
     expect(setEmailNotifications).not.toHaveBeenCalled();
+  });
+
+  it('retains the original wallet destination across an interrupted login, logout and another account', async () => {
+    const store = pairedStore('original');
+    const identify = deferred<void>();
+    jest.mocked(Analytics.identify).mockReturnValueOnce(() => identify.promise);
+    MockAuthApi.fetchSession.mockResolvedValue(makeSession());
+    const pending = store.dispatch(startBitPayIdAnalyticsInit(makeUser()));
+    expect(mockPushSync).toHaveBeenCalledTimes(1);
+    await store.dispatch(startDisconnectBitPayId());
+    identify.resolve();
+    await pending;
+    const saved = JSON.parse(JSON.stringify(store.getState().APP));
+    expect(saved.brazeEid).toBe('eid-abc');
+    expect(saved.pendingPushEids).toEqual(['original']);
+
+    const next = makeUser({eid: 'next'});
+    const restored = configureTestStore({
+      APP: saved,
+      BITPAY_ID: {
+        apiToken: {[Network.mainnet]: 'token-next'},
+        user: {[Network.mainnet]: next},
+      },
+    });
+    await restored.dispatch(startBitPayIdAnalyticsInit(next));
+    expect(restored.getState().APP.pendingPushEids).toEqual([
+      'original',
+      'eid-abc',
+    ]);
+    expect(restored.getState().APP.brazeEid).toBe('next');
+    expect(mockPushSync).toHaveBeenCalledTimes(2);
+    // An unchanged EID must still retry work left pending by an earlier run.
+    await restored.dispatch(startBitPayIdAnalyticsInit(next));
+    expect(mockPushSync).toHaveBeenCalledTimes(3);
   });
 
   it('applies the current email preference for a still-paired account', async () => {
@@ -457,10 +490,9 @@ describe('startBitPayIdAnalyticsInit', () => {
       },
     );
     expect(MockSleep).toHaveBeenCalledWith(5000);
-    expect(MockMovePushNotificationsSubscription).toHaveBeenCalledWith(
-      'old-anon-eid',
-      'new-eid-xyz',
-    );
+    expect(mockPushSync).toHaveBeenCalledTimes(1);
+    expect(store.getState().APP.pendingPushEids).toEqual(['old-anon-eid']);
+    expect(store.getState().APP.brazeEid).toBe('new-eid-xyz');
   });
 
   it('does NOT merge but moves push subscriptions when switching from another BitPay ID user', async () => {
@@ -483,10 +515,9 @@ describe('startBitPayIdAnalyticsInit', () => {
     await store.dispatch(startBitPayIdAnalyticsInit(makeUser()));
     expect(MockBitPayIdApiCall).not.toHaveBeenCalled();
     expect(MockSleep).not.toHaveBeenCalled();
-    expect(MockMovePushNotificationsSubscription).toHaveBeenCalledWith(
-      'registered-eid',
-      'eid-abc',
-    );
+    expect(mockPushSync).toHaveBeenCalledTimes(1);
+    expect(store.getState().APP.pendingPushEids).toEqual(['registered-eid']);
+    expect(store.getState().APP.brazeEid).toBe('eid-abc');
   });
 
   it('does NOT move push subscriptions when the EID did not change', async () => {
@@ -506,13 +537,13 @@ describe('startBitPayIdAnalyticsInit', () => {
 
     await store.dispatch(startBitPayIdAnalyticsInit(makeUser()));
     expect(MockBitPayIdApiCall).not.toHaveBeenCalled();
-    expect(MockMovePushNotificationsSubscription).not.toHaveBeenCalled();
+    expect(mockPushSync).not.toHaveBeenCalled();
   });
 
   it('does NOT move push subscriptions when there was no previous EID', async () => {
     const store = pairedStore(null);
     await store.dispatch(startBitPayIdAnalyticsInit(makeUser()));
-    expect(MockMovePushNotificationsSubscription).not.toHaveBeenCalled();
+    expect(mockPushSync).not.toHaveBeenCalled();
   });
 
   it('still completes the merging lifecycle (sleep + endMergingUser) when mergeBrazeUser fails', async () => {
@@ -540,10 +571,9 @@ describe('startBitPayIdAnalyticsInit', () => {
 
     expect(MockSleep).toHaveBeenCalledWith(5000);
     expect(MockAnalyticsEndMergingUser).toHaveBeenCalled();
-    expect(MockMovePushNotificationsSubscription).toHaveBeenCalledWith(
-      'old-anon-eid',
-      'new-eid-xyz',
-    );
+    expect(mockPushSync).toHaveBeenCalledTimes(1);
+    expect(store.getState().APP.pendingPushEids).toEqual(['old-anon-eid']);
+    expect(store.getState().APP.brazeEid).toBe('new-eid-xyz');
   });
 
   it('derives givenName/familyName from name when they are missing', async () => {
@@ -941,7 +971,7 @@ describe('startDisconnectBitPayId', () => {
     expect(store.getState().WATCHLIST).toBe(watchlist);
     expect(Analytics.resetIdentity).toHaveBeenCalledTimes(1);
     expect(store.getState().APP.brazeEid).toBe('bitpay-id-eid');
-    expect(MockMovePushNotificationsSubscription).not.toHaveBeenCalled();
+    expect(mockPushSync).not.toHaveBeenCalled();
   });
 
   it('revokes the Mixpanel identity before SDK reset and cookie cleanup can yield', async () => {

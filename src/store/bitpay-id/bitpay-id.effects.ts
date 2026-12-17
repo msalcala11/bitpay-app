@@ -11,7 +11,7 @@ import {isAxiosError, isRateLimitError} from '../../utils/axios';
 import {generateSalt, hashPassword} from '../../utils/password';
 import {Analytics} from '../analytics/analytics.effects';
 import {
-  movePushNotificationsSubscription,
+  syncWalletPushSubscriptions,
   setEmailNotifications,
   submitDeviceEvent,
 } from '../app/app.effects';
@@ -123,6 +123,12 @@ export const startBitPayIdAnalyticsInit =
       if (!stillPaired()) return;
       const previousBrazeEid = APP.brazeEid;
       dispatch(setBrazeEid(eid));
+      // Wallet subscriptions belong to the device and survive logout. Do not
+      // let a cancelled analytics request strand a previous destination.
+      const pushSync = getState().APP.pendingPushEids?.length
+        ? dispatch(syncWalletPushSubscriptions())
+        : undefined;
+      if (!stillPaired()) return;
       await dispatch(
         Analytics.identify(eid, {
           email,
@@ -153,16 +159,7 @@ export const startBitPayIdAnalyticsInit =
         if (!stillPaired()) return;
       }
 
-      // Logout keeps the BitPay ID EID, so the EID only changes here: from the
-      // anonymous one (merged above, the anonymous Braze user is gone) or from
-      // a previous BitPay ID user. Either way, the wallets on this device must
-      // stop notifying the previous EID and notify the new one.
-      if (brazeEidChanged) {
-        await dispatch(
-          movePushNotificationsSubscription(previousBrazeEid, eid),
-        );
-      }
-
+      await pushSync;
       if (!stillPaired()) return;
       const accepted = !!getState().APP.emailNotifications?.accepted;
       dispatch(setEmailNotifications(accepted, email));
