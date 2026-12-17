@@ -1,7 +1,12 @@
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {PriceAlertQueue, AlertEnvironment} from './price-alerts.queue';
 import {PriceAlertsError} from '../../api/price-alerts';
-import {selectorKey, DEFAULT_WATCHLIST, buildCoinCatalog} from './coins';
+import {
+  selectorKey,
+  DEFAULT_WATCHLIST,
+  buildCoinCatalog,
+  findWatchlistRow,
+} from './coins';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import type {
   PriceAlert,
@@ -812,6 +817,50 @@ const lateTokenCatalog = (polygonLoaded: boolean) =>
   });
 
 describe('exact contract removals', () => {
+  it('never turns off Ethereum USDC from the Polygon chart while the market match is unconfirmed', async () => {
+    const h = harness();
+    const stale = {...catalog, isMetadataConfirmed: () => false};
+    h.setCatalog(stale);
+    h.register();
+    h.held.set(selectorKey(usdc.selector), alert(usdc.selector));
+    await h.queue.sync();
+    const asset = {
+      ...polygonUsdc,
+      currencyAbbreviation: 'usdc',
+      network: 'livenet',
+    };
+    const target =
+      findWatchlistRow(stale, h.state.items, asset) || stale.match(asset)!;
+    await h.queue.turnOff(target);
+    expect(h.api.remove).not.toHaveBeenCalled();
+    expect(h.context.alerts[usdc.id]).toBeDefined();
+
+    const exact = findWatchlistRow(stale, h.state.items, usdc.selector);
+    expect(exact?.id).toBe(usdc.id);
+    await h.queue.turnOff(exact!);
+    expect(h.api.remove).toHaveBeenCalledWith(
+      expect.objectContaining(usdc.selector),
+    );
+  });
+
+  it('only edits and removes the requested contract when metadata expires', async () => {
+    const h = harness();
+    let confirmed = true;
+    const c = {...catalog, isMetadataConfirmed: () => confirmed};
+    h.setCatalog(c);
+    h.register();
+    await h.queue.save(usdc, 5);
+    expect(findWatchlistRow(c, h.state.items, polygonUsdc)?.id).toBe(usdc.id);
+    confirmed = false;
+    const polygon = c.fromSelector(polygonUsdc)!;
+    await h.queue.save(polygon, 15);
+    expect(h.held.get(selectorKey(usdc.selector))?.thresholdPct).toBe(5);
+    expect(h.held.get(selectorKey(polygonUsdc))?.thresholdPct).toBe(15);
+    h.queue.remove(polygon);
+    await tick();
+    expect([...h.held.keys()]).toEqual([selectorKey(usdc.selector)]);
+  });
+
   it('retries a failed exact DELETE without removing another alert on the same market', async () => {
     const h = harness();
     h.register();
@@ -1560,4 +1609,32 @@ it('cannot create two rules for a single market from overlapping saves', async (
   expect([...h.held.keys()]).toEqual([selectorKey(tickerPolygon)]);
   expect(h.held.get(selectorKey(tickerPolygon))?.thresholdPct).toEqual(15);
   expect(h.api.remove).not.toHaveBeenCalled();
+});
+
+it('does not redirect a pending Polygon save to an ETH contract when no row exists and the grouping is unconfirmed', async () => {
+  const h = harness();
+  const c = {...tickerCatalog('merge'), isMetadataConfirmed: () => false};
+  h.setCatalog(c);
+  h.register();
+  expect(
+    h.state.items.find(item => item.id === selectorKey(tickerEth)),
+  ).toBeUndefined();
+  expect(
+    h.state.items.find(item => item.id === selectorKey(tickerPolygon)),
+  ).toBeUndefined();
+  h.env = {...h.env, pushEnabled: undefined};
+  const first = h.queue.save(c.fromSelector(tickerEth)!, 5);
+  const second = h.queue.save(c.fromSelector(tickerPolygon)!, 15);
+  h.env = {...h.env, pushEnabled: true};
+  h.queue.permissionChanged();
+  await Promise.all([first, second]);
+  expect(
+    h.api.save.mock.calls.map(([selector, pct]) => [
+      selectorKey(selector),
+      pct,
+    ]),
+  ).toEqual([
+    [selectorKey(tickerEth), 5],
+    [selectorKey(tickerPolygon), 15],
+  ]);
 });

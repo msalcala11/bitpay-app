@@ -375,6 +375,7 @@ export class PriceAlertQueue {
     const catalog = this.deps.catalog();
     const row = findWatchlistRow(catalog, state.items, coin.selector);
     if (row) return row;
+    if (!catalog.isMetadataConfirmed()) return coin;
 
     // A pending save has no row yet. Serialize equivalent saves on its original
     // contract so the latest threshold wins, even while waiting for permission.

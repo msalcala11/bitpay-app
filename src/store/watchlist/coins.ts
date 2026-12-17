@@ -259,11 +259,11 @@ export const findWatchlistRow = (
   const coin = catalog.match(input);
   if (!coin) return undefined;
   const exact = selectorKey(coin.selector);
+  const row = items.find(item => selectorKey(item.selector) === exact);
+  // A cached market can group browse results before it is safe to act on an alias.
+  if (row || !catalog.isMetadataConfirmed()) return row;
   const key = catalog.groupKey(coin.selector);
-  return (
-    items.find(item => selectorKey(item.selector) === exact) ||
-    items.find(item => catalog.groupKey(item.selector) === key)
-  );
+  return items.find(item => catalog.groupKey(item.selector) === key);
 };
 
 export const alertCurrency = (code: string) =>
