@@ -1,3 +1,4 @@
+import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
 import React, {useCallback, useLayoutEffect, useState, useRef} from 'react';
 import {View, FlatList} from 'react-native';
 import {useFocusEffect, useNavigation} from '@react-navigation/native';
@@ -39,7 +40,7 @@ export default function WatchlistScreen() {
   const dispatch = useAppDispatch();
   const options = useStackScreenOptions(theme);
   const [edit, setEdit] = useState(false);
-  const items = useAppSelector(state => state.WATCHLIST.items);
+  const items = useAppSelector(selectWatchlistItems);
   const rows = useWatchlistRows();
   const listRef = useRef<FlatList>(null);
   const [highlighted, setHighlighted] = useState<string>();

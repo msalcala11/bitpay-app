@@ -1,3 +1,4 @@
+import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
 import React from 'react';
 import {View} from 'react-native';
 import {useNavigation} from '@react-navigation/native';
@@ -21,7 +22,7 @@ export const WatchlistHomeSection = ({
   const {t} = useTranslation();
   const theme = useTheme();
   const navigation = useNavigation<any>();
-  const items = useAppSelector(state => state.WATCHLIST.items);
+  const items = useAppSelector(selectWatchlistItems);
   return (
     <View>
       <HomeSection

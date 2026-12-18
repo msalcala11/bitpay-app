@@ -1,3 +1,4 @@
+import {selectWatchlistItems} from '../../../store/watchlist/watchlist.groups';
 import {useIsFocused, useScrollToTop, useTheme} from '@react-navigation/native';
 import {markOnce as perfMarkOnce} from '../../../perf/PerfMonitor';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -296,7 +297,7 @@ const HomeWatchlistSection = React.memo(
     active,
     visible,
   }: HomeExchangeRatesSectionProps) => {
-    const watchlist = useAppSelector(state => state.WATCHLIST.items);
+    const watchlist = useAppSelector(selectWatchlistItems);
     const defaultAltCurrency = useAppSelector(
       ({APP}) => APP.defaultAltCurrency,
     );

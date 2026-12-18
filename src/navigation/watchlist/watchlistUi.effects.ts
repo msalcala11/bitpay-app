@@ -11,6 +11,7 @@ import type {
   WatchlistCoin,
   WatchlistState,
 } from '../../store/watchlist/watchlist.models';
+import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
 import {updateWatchlist} from '../../store/watchlist/watchlist.reducer';
 import {showBottomNotificationModal} from '../../store/app/app.actions';
 import {selectAlertsAvailable} from '../../store/watchlist/watchlist.selectors';
@@ -53,7 +54,7 @@ export const canAddWatchlistCoin =
     if (getState().WATCHLIST.alertSheet) {
       return false;
     }
-    if (getState().WATCHLIST.items.length >= WATCHLIST_MAX_ASSETS) {
+    if (selectWatchlistItems(getState()).length >= WATCHLIST_MAX_ASSETS) {
       dispatch(showWatchlistFull());
       return false;
     }
@@ -80,7 +81,7 @@ export const addCoinFromUi =
           Analytics.track('Watchlist Asset Added', {
             coin: coin.symbol.toLowerCase(),
             context,
-            watchlist_count: getState().WATCHLIST.items.length,
+            watchlist_count: selectWatchlistItems(getState()).length,
           }),
         );
       }
@@ -254,7 +255,7 @@ export const saveAlertFromUi =
           Analytics.track('Watchlist Asset Added', {
             coin: coin.symbol.toLowerCase(),
             context,
-            watchlist_count: getState().WATCHLIST.items.length,
+            watchlist_count: selectWatchlistItems(getState()).length,
           }),
         );
       }

@@ -1,10 +1,13 @@
 import type {WatchlistCoin, WatchlistState} from './watchlist.models';
+import {groupsFor} from './watchlist.groups';
+import {getCoinCatalog} from './coin-registry';
 import {isPriceAlertSelector, selectorKey} from './coins';
 
 export const watchlistProperties = (state: WatchlistState, key: string) => {
   // Skip incomplete snapshots instead of reporting misleading counts.
   const assets: string[] = [];
-  for (const item of state.items) {
+  if (state.items.some(item => !isPriceAlertSelector(item?.selector))) return;
+  for (const {coin: item} of groupsFor(state, getCoinCatalog(), key)) {
     if (typeof item?.symbol !== 'string' || !item.symbol.trim()) return;
     assets.push(item.symbol.toLowerCase());
   }

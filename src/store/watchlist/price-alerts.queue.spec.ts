@@ -1,4 +1,5 @@
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
+import {groupsFor} from './watchlist.groups';
 import {PriceAlertQueue, AlertEnvironment} from './price-alerts.queue';
 import {PriceAlertsError} from '../../api/price-alerts';
 import {
@@ -1592,13 +1593,16 @@ describe('market membership and contract identity', () => {
     h.queue.reorder(a.id, 1);
     h.setCatalog(tickerCatalog('merge'));
     h.queue.catalogChanged();
-    expect(h.state.items).toHaveLength(9);
-    expect(h.state.items[1].id).toBe(b.id);
+    expect(h.state.items).toHaveLength(10);
+    const displayed = groupsFor(h.state, tickerCatalog('merge'));
+    expect(displayed).toHaveLength(9);
+    expect(displayed[1].coin.id).toBe(b.id);
     expect(h.context.alerts[b.id]?.alert).toEqual(alert(tickerPolygon));
     expect(h.queue.add(a)).toBe(false);
     h.setCatalog(separate);
     h.queue.catalogChanged();
-    expect(h.queue.add(a)).toBe(true);
+    expect(h.queue.add(a)).toBe(false);
+    expect(groupsFor(h.state, separate)).toHaveLength(10);
     expect(h.api.remove).not.toHaveBeenCalled();
     expect(h.api.save).toHaveBeenCalledTimes(1);
   });
@@ -1614,8 +1618,11 @@ it('coalesces two equivalent rows once only one saved alert needs to remain visi
   await h.queue.sync();
   expect(h.state.items).toHaveLength(10);
   await h.queue.turnOff(merged.fromSelector(tickerEth)!);
-  expect(h.state.items).toHaveLength(9);
-  expect(h.state.items.at(-1)?.selector).toEqual(tickerPolygon);
+  expect(h.state.items).toHaveLength(10);
+  expect(groupsFor(h.state, merged)).toHaveLength(9);
+  expect(groupsFor(h.state, merged).at(-1)?.coin.selector).toEqual(
+    tickerPolygon,
+  );
   expect([...h.held.keys()]).toEqual([selectorKey(tickerPolygon)]);
 });
 

@@ -1,3 +1,4 @@
+import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
 import React from 'react';
 import {View, StyleSheet} from 'react-native';
 import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
@@ -108,7 +109,7 @@ export const WatchlistRow = ({
   );
   const available = useAppSelector(selectAlertsAvailable);
   const index = useAppSelector(state =>
-    state.WATCHLIST.items.findIndex(item => item.id === coin.id),
+    selectWatchlistItems(state).findIndex(item => item.id === coin.id),
   );
   const remove = () => dispatch(removeCoinFromUi(coin, context));
   const open = () => {

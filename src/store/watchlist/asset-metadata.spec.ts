@@ -1,5 +1,6 @@
 import axios from 'axios';
 import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
+import {groupWatchlist} from './watchlist.groups';
 import {PriceAlertQueue} from './price-alerts.queue';
 import {
   initialWatchlistState,
@@ -453,7 +454,15 @@ describe('reconciling watched contracts against cached markets', () => {
     expect(saved.items[1]).not.toHaveProperty('marketVersion');
     const restored = watchlist(session, saved.items);
     restored.queue.catalogChanged();
-    expect(restored.items.map(item => item.selector)).toEqual([ethereum]);
+    expect(restored.items.map(item => item.selector)).toEqual([
+      ethereum,
+      polygon,
+    ]);
+    expect(
+      groupWatchlist(restored.items, session.getCoinCatalog()).map(
+        group => group.coin.selector,
+      ),
+    ).toEqual([ethereum]);
   });
 
   it('keeps the saved version across display repairs and resumes merging when BWS catches up', async () => {
@@ -481,7 +490,15 @@ describe('reconciling watched contracts against cached markets', () => {
         .mockResolvedValueOnce({data: {...merged, updatedAt: 30}});
       await session.loadCoinMarkets();
       unsubscribe();
-      expect(restored.items.map(item => item.selector)).toEqual([ethereum]);
+      expect(restored.items.map(item => item.selector)).toEqual([
+        ethereum,
+        polygon,
+      ]);
+      expect(
+        groupWatchlist(restored.items, session.getCoinCatalog()).map(
+          group => group.coin.selector,
+        ),
+      ).toEqual([ethereum]);
     } finally {
       jest.useRealTimers();
     }
@@ -573,12 +590,13 @@ describe('reconciling watched contracts against cached markets', () => {
     unsubscribe();
     expect(session.getCoinCatalog()).toBe(catalog);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(restored.items).toEqual([
-      {
-        ...saved[0],
+    expect(restored.items).toEqual(
+      saved.map(item => ({
+        ...item,
         marketVersion: {source: endpoint, updatedAt: 10},
-      },
-    ]);
+      })),
+    );
+    expect(groupWatchlist(restored.items, catalog)).toHaveLength(1);
   });
 
   it('advances an existing row only on confirmation even when its display data has not loaded', async () => {

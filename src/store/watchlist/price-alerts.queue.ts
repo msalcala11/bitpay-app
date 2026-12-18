@@ -11,6 +11,7 @@ import type {
   PriceAlertsResponse,
   PriceAlertThreshold,
 } from '../../api/price-alerts/price-alerts.types';
+import {groupsFor, moveWatchlistGroup} from './watchlist.groups';
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
   alertCurrency,
@@ -371,41 +372,13 @@ export class PriceAlertQueue {
     };
   }
 
-  // Coalesce rows when metadata arrives late. Keep an alerted contract in the
-  // first position for its market. If two saved alerts now share a market,
-  // keep both accessible until the user turns one off.
-  private groupItems(state: WatchlistState): WatchlistState {
+  private groupItems(grouped: WatchlistState) {
     const catalog = this.deps.catalog();
-    // A stale market match is useful for browsing but could discard a saved contract.
-    if (!catalog.isMetadataConfirmed(state.items)) return state;
-    const contexts = Object.values(state.contexts);
-    const pinned = ({id, selector}: WatchlistCoin) =>
-      contexts.some(
-        ctx =>
-          ctx.alerts[id] ||
-          this.pendingUserOrders.has(ctx.intents[id]?.order) ||
-          ctx.unknownSelectors?.[selectorKey(selector)],
-      );
-    const positions = new Map<string, number>();
-    const items: WatchlistCoin[] = [];
-    for (const item of state.items) {
-      const key = catalog.groupKey(item.selector);
-      const index = positions.get(key);
-      if (index === undefined) {
-        positions.set(key, items.length);
-        items.push(item);
-      } else if (pinned(item)) {
-        if (pinned(items[index])) items.push(item);
-        else items[index] = item;
-      }
-    }
-    const grouped =
-      items.length === state.items.length ? state : {...state, items};
     const sheet = grouped.alertSheet;
     if (!sheet?.open || sheet.saved) return grouped;
     const target = findWatchlistRow(
       catalog,
-      grouped.items,
+      groupsFor(grouped, catalog).map(group => group.coin),
       sheet.coin.selector,
     );
     return target && target.id !== sheet.coin.id
@@ -619,7 +592,7 @@ export class PriceAlertQueue {
     ) {
       return false;
     }
-    if (state.items.length >= WATCHLIST_MAX_ASSETS) {
+    if (groupsFor(state, this.deps.catalog()).length >= WATCHLIST_MAX_ASSETS) {
       throw new PriceAlertsError('WATCHLIST_FULL');
     }
     this.deps.write({
@@ -631,21 +604,10 @@ export class PriceAlertQueue {
 
   reorder(id: string, to: number) {
     const state = this.deps.read();
-    const from = state.items.findIndex(item => item.id === id);
-    const target = Math.max(0, Math.min(to, state.items.length - 1));
-    if (from < 0 || target === from) {
-      return undefined;
-    }
-    const items = [...state.items];
-    const [item] = items.splice(from, 1);
-    items.splice(target, 0, item);
-    this.deps.write({...state, items});
-    return {
-      coin: item.symbol.toLowerCase(),
-      from_position: from + 1,
-      to_position: target + 1,
-      moved_into_top_5: from >= 5 && target < 5,
-    };
+    const move = moveWatchlistGroup(state, this.deps.catalog(), id, to);
+    if (!move) return;
+    this.deps.write({...state, items: move.items});
+    return move.event;
   }
 
   remove(input: WatchlistCoin) {
@@ -655,7 +617,12 @@ export class PriceAlertQueue {
     const context = ticket ? this.context(ticket) : undefined;
     const alert = context?.alerts[coin.id]?.alert;
     const order = state.order + 1;
-    const items = state.items.filter(item => item.id !== coin.id);
+    const group = groupsFor(state, this.deps.catalog()).find(
+      g => g.coin.id === coin.id,
+    );
+    const items = state.items.filter(item =>
+      group ? !group.members.includes(item) : item.id !== coin.id,
+    );
     const contexts = {...state.contexts};
     if (ticket && context) {
       const alerts = {...context.alerts};
@@ -714,7 +681,7 @@ export class PriceAlertQueue {
     if (needsReview(state, coin)) return Promise.resolve(undefined);
     if (
       !state.items.some(item => item.id === coin.id) &&
-      state.items.length >= WATCHLIST_MAX_ASSETS
+      groupsFor(state, this.deps.catalog()).length >= WATCHLIST_MAX_ASSETS
     ) {
       return Promise.reject(new PriceAlertsError('WATCHLIST_FULL'));
     }
@@ -754,7 +721,8 @@ export class PriceAlertQueue {
         return;
       if (
         !beforeSave.items.some(item => item.id === coin.id) &&
-        beforeSave.items.length >= WATCHLIST_MAX_ASSETS
+        groupsFor(beforeSave, this.deps.catalog()).length >=
+          WATCHLIST_MAX_ASSETS
       ) {
         throw new PriceAlertsError('WATCHLIST_FULL');
       }

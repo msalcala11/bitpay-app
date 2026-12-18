@@ -1,3 +1,4 @@
+import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
 import {useMemo} from 'react';
 import {useAppSelector} from '../../utils/hooks';
 import useRuntimeFiatRateSeriesCache from '../../portfolio/ui/hooks/useRuntimeFiatRateSeriesCache';
@@ -5,7 +6,7 @@ import {HISTORIC_RATES_CACHE_DURATION} from '../../constants/wallet';
 import {buildWatchlistRows, watchlistAsset} from './watchlistRows';
 
 export const useWatchlistRows = () => {
-  const items = useAppSelector(state => state.WATCHLIST.items);
+  const items = useAppSelector(selectWatchlistItems);
   const rates = useAppSelector(state => state.RATE.rates);
   const lastDayRates = useAppSelector(state => state.RATE.lastDayRates);
   const code = useAppSelector(state => state.APP.defaultAltCurrency.isoCode);
