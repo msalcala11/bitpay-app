@@ -637,3 +637,158 @@ it('does not post a new registration or an alert before an app identity is ready
   });
   expect(h.calls).toEqual([]);
 });
+
+it('keeps a recovered opt-out when the registration write succeeded but its response timed out', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const write = h.api.register.getMockImplementation()!;
+  h.api.register.mockImplementationOnce(async changes => {
+    await write(changes);
+    throw new Error('lost response');
+  });
+  await h.service.setEnabled(false).catch(() => undefined);
+  await tick();
+  expect(h.context.registration).toMatchObject({priceAlertsEnabled: false});
+  expect(h.state.request?.status).toBe('ready');
+  await h.service.sync('preferences');
+  expect(h.api.register).not.toHaveBeenCalledWith({priceAlertsEnabled: true});
+  expect(h.state.priceAlertsEnabled).toBe(false);
+});
+
+it('restores the active Braze destination after a registration finishes late on the same signing identity', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const write = h.api.register.getMockImplementation()!;
+  const gate = deferred<void>();
+  h.api.register.mockImplementationOnce(async changes => {
+    await gate.promise;
+    return write(changes);
+  });
+
+  const account = h.env;
+  h.env = {...account, externalUserId: 'braze-B'};
+  const toB = h.service.sync();
+  await tick();
+  expect(h.api.register).toHaveBeenCalledWith({externalUserId: 'braze-B'});
+  h.env = account;
+  const back = h.service.sync();
+  await tick();
+  gate.resolve();
+  await Promise.all([toB, back]);
+  await tick();
+  await h.service.sync('preferences');
+  expect(h.context.registration).toMatchObject({
+    externalUserId: account.externalUserId,
+  });
+  const server = await h.api.list();
+  expect(server.registration).toMatchObject({
+    externalUserId: account.externalUserId,
+  });
+});
+
+it.each(['rejection', 'timeout'])(
+  'propagates a push opt-out that arrives during an unrelated DELETE %s',
+  async failure => {
+    const h = harness();
+    h.env = {...h.env, pushEnabled: true};
+    h.register();
+    h.held.set(selectorKey(btc.selector), alert(btc.selector, 5));
+    h.held.set(usdc.id, alert(usdc.selector, 10));
+    await h.service.sync();
+    const gate = deferred<{disabled: true}>();
+    h.api.remove.mockReturnValueOnce(gate.promise);
+    const deleting = h.service.remove(btc);
+    h.env = {...h.env, pushEnabled: false};
+    await h.service.sync('preferences');
+    gate.reject(
+      failure === 'timeout'
+        ? new Error('timeout')
+        : new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 400),
+    );
+    await expect(deleting).rejects.toThrow();
+    await tick();
+    expect(h.api.remove).toHaveBeenCalledTimes(1);
+    expect(h.api.register).toHaveBeenCalledWith({pushEnabled: false});
+  },
+);
+
+it('never changes the existing alert toggle while repairing a registration or adding a rule', async () => {
+  const h = harness();
+  h.state = {...h.state, priceAlertsEnabled: false};
+  h.register();
+  h.state = {...h.state, priceAlertsEnabled: true};
+  h.env = {...h.env, pushEnabled: true};
+  await h.service.sync();
+  expect(h.api.register).toHaveBeenCalledWith({pushEnabled: true});
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  await h.service.save(btc, 15);
+  expect(h.api.register).toHaveBeenCalledTimes(1);
+  expect((await h.api.list()).registration).toMatchObject({
+    priceAlertsEnabled: false,
+  });
+});
+it('does not let a stale list restore an opt-in after a confirmed opt-out', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const before = await h.api.list();
+  h.advance();
+  const gate = deferred<typeof before>();
+  h.api.list.mockReturnValueOnce(gate.promise);
+  const loading = h.service.sync();
+  await h.service.setEnabled(false);
+  gate.resolve(before);
+  await loading;
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  expect(h.context.registration).toMatchObject({priceAlertsEnabled: false});
+  expect(h.api.register).toHaveBeenCalledTimes(1);
+});
+it('does not save a first rule until registration has succeeded', async () => {
+  const h = await ready();
+  const gate = deferred<PriceAlertRegistration>();
+  h.api.register.mockReturnValueOnce(gate.promise);
+  const pending = h.service.save(btc, 20);
+  await tick();
+  expect(h.api.save).not.toHaveBeenCalled();
+  gate.reject(new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 400));
+  await expect(pending).rejects.toThrow();
+  expect(h.api.save).not.toHaveBeenCalled();
+});
+
+it('retargets a first registration that completes after another profile loaded an unregistered snapshot', async () => {
+  const h = await ready();
+  const write = h.api.register.getMockImplementation()!;
+  const gate = deferred<void>();
+  h.api.register.mockImplementationOnce(async changes => {
+    await gate.promise;
+    return write(changes);
+  });
+  const saving = h.service.save(btc, 5);
+  await tick();
+  expect(h.api.register).toHaveBeenCalledTimes(1);
+  h.env = {...h.env, externalUserId: 'braze-B'};
+  const switched = h.service.sync();
+  await tick();
+  gate.resolve();
+  await Promise.all([saving, switched]);
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect((await h.api.list()).registration).toMatchObject({
+    externalUserId: 'braze-B',
+  });
+});
+it('allows an explicit opt-out while a delete is active without changing its result', async () => {
+  const h = await ready();
+  await h.service.save(btc, 10);
+  const gate = deferred<{disabled: true}>();
+  h.api.remove.mockReturnValueOnce(gate.promise);
+  const removing = h.service.remove(btc);
+  await h.service.setEnabled(false);
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  expect(h.state.request?.status).toBe('deleting');
+  gate.resolve({disabled: true});
+  await removing;
+  expect(h.context.registration).toMatchObject({priceAlertsEnabled: false});
+  expect(h.context.alerts[btc.id]).toBeUndefined();
+});

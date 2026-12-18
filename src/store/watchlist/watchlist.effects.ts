@@ -17,8 +17,13 @@ export const priceAlertsContextKey = (
   baseUrl = BASE_PRICE_ALERTS_URL,
 ) => JSON.stringify([identityHex(pub), baseUrl.replace(/\/+$/, '')]);
 
-export const alertsFor = (dispatch: AppDispatch, getState: () => RootState) =>
-  new PriceAlerts({
+// One owner per Redux store. Registration writers within it are scoped by
+// the signing public key and BWS endpoint, even as the Braze account changes.
+const services = new WeakMap<AppDispatch, PriceAlerts>();
+export const alertsFor = (dispatch: AppDispatch, getState: () => RootState) => {
+  const existing = services.get(dispatch);
+  if (existing) return existing;
+  const service = new PriceAlerts({
     read: () => getState().WATCHLIST,
     write: state => {
       dispatch(updateWatchlist(state));
@@ -49,6 +54,9 @@ export const alertsFor = (dispatch: AppDispatch, getState: () => RootState) =>
       };
     },
   });
+  services.set(dispatch, service);
+  return service;
+};
 
 export const seedDefaultWatchlist =
   (): Effect<Promise<void>> => async (dispatch, getState) => {

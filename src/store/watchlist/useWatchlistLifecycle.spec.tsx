@@ -13,7 +13,11 @@ import {
 import {fetchAssetMetadata} from './asset-metadata';
 import {loadCoinMarkets} from './coin-registry';
 import {emptyAlertContext} from './watchlist.models';
-import {savePriceAlert, priceAlertsContextKey} from './watchlist.effects';
+import {
+  alertsFor,
+  savePriceAlert,
+  priceAlertsContextKey,
+} from './watchlist.effects';
 import {buildCoinCatalog, selectorKey} from './coins';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 
@@ -512,4 +516,39 @@ it('updates the active user’s ordered Watchlist and alert properties after hyd
   profile.mockClear();
   publish();
   expect(profile).not.toHaveBeenCalled();
+});
+
+it('shares registration ownership across dispatches and coalesces profile changes on the same identity', async () => {
+  mockState.WATCHLIST.permissionAllowed = true;
+  const request = pending();
+  let server = {...mockAcknowledged};
+  mockApi.list.mockImplementation(async () => ({
+    registration: server,
+    alerts: [],
+  }));
+  mockApi.register.mockImplementation(async changes => {
+    if (changes.externalUserId === 'B') await request.promise;
+    server = {...server, ...changes};
+    return server;
+  });
+  const refresh = () =>
+    alertsFor(mockStore.dispatch, mockStore.getState).sync();
+  await refresh();
+  mockState.APP.brazeEid = 'B';
+  const b = refresh();
+  await tick();
+  mockState.APP.brazeEid = 'C';
+  const c = refresh();
+  await tick();
+  mockState.APP.brazeEid = 'A';
+  const a = refresh();
+  await tick();
+  expect(mockApi.register.mock.calls).toEqual([[{externalUserId: 'B'}]]);
+  request.resolve(undefined);
+  await Promise.all([b, c, a]);
+  expect(mockApi.register.mock.calls).toEqual([
+    [{externalUserId: 'B'}],
+    [{externalUserId: 'A'}],
+  ]);
+  expect(server.externalUserId).toBe('A');
 });

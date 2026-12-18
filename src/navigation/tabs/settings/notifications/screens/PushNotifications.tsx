@@ -81,7 +81,8 @@ const PushNotifications = () => {
   const alertsDisabled =
     !pushNotifications ||
     updatingAlerts ||
-    (!!status && status !== 'ready' && status !== 'error');
+    status === 'loading' ||
+    status === 'saving';
   const alertBusy = useRef(false);
   const reportPermission = useCallback(
     (result: PermissionPromptResult) => {

@@ -19,6 +19,8 @@ import {
 } from './coins';
 import {groupsFor, removalMembers} from './watchlist.groups';
 import {
+  RegistrationWriter,
+  type RegistrationChange,
   updateRegistration,
   updateAlertCurrency,
 } from './price-alerts.preferences';
@@ -85,7 +87,18 @@ function applyRules(
 }
 
 export class PriceAlerts {
+  private readonly writers = new Map<string, RegistrationWriter>();
   constructor(private readonly deps: Dependencies) {}
+
+  private writer(key: string) {
+    let writer = this.writers.get(key);
+    if (!writer) {
+      writer = new RegistrationWriter();
+      this.writers.set(key, writer);
+    }
+    return writer;
+  }
+
   private current(req: AlertRequest) {
     const env = this.deps.environment();
     return (
@@ -162,13 +175,6 @@ export class PriceAlerts {
         uncertain: false,
         checkedAt: status === 'loading' ? Date.now() : req.checkedAt,
       });
-      // A device preference can change while another request owns the write slot.
-      const latest = this.deps.environment();
-      if (
-        status !== 'loading' &&
-        (latest.pushEnabled !== pushEnabled || latest.currency !== currency)
-      )
-        void this.preferencesChanged();
       return value;
     } catch (cause) {
       if (!this.current(req)) return;
@@ -194,31 +200,85 @@ export class PriceAlerts {
         void this.sync('recover');
       }
       throw error;
+    } finally {
+      const latest = this.deps.environment();
+      if (
+        status !== 'loading' &&
+        latest.context === key &&
+        latest.externalUserId === user &&
+        (latest.pushEnabled !== pushEnabled || latest.currency !== currency)
+      )
+        void this.preferencesChanged();
     }
   }
 
-  private async register(
-    req: AlertRequest,
-    api: Api,
-    enabled = this.deps.read().priceAlertsEnabled,
-  ) {
-    const previous = this.context(req.key).registration;
-    const registration = await updateRegistration(
-      api,
-      previous,
-      this.deps.getBrazeDeviceId,
-      () =>
-        this.current(req)
-          ? {...this.deps.environment(), priceAlertsEnabled: enabled}
-          : undefined,
-    );
-    if (!this.current(req)) return;
+  private async register(key: string, change: RegistrationChange = {}) {
+    const writer = this.writer(key);
+    await writer.update(change, async ({canCreate, enabled}) => {
+      if (this.deps.environment().context !== key) return;
+      const previous = writer.confirmed ?? this.context(key).registration;
+      if (!previous?.registered && !canCreate?.()) return;
+      const api = this.deps.api();
+      let registration;
+      try {
+        registration = await updateRegistration(
+          api,
+          previous,
+          this.deps.getBrazeDeviceId,
+          () => {
+            const env = this.deps.environment();
+            if (
+              env.context !== key ||
+              (!previous?.registered && !canCreate?.())
+            )
+              return;
+            return {
+              ...env,
+              priceAlertsEnabled: this.deps.read().priceAlertsEnabled,
+            };
+          },
+          enabled,
+        );
+      } catch (error) {
+        // A lost response may have applied the toggle. Read it back without
+        // repeating the write or disturbing an unrelated rule operation.
+        if (
+          !priceAlertsError(error).outcomeUnknown ||
+          this.deps.environment().context !== key
+        )
+          throw error;
+        registration = (await api.list()).registration;
+      }
+      if (!registration || registration === previous) return;
+      // Retain an old destination's acknowledgement for the next comparison,
+      // even when the UI is already showing the replacement account.
+      writer.confirmed = registration;
+      const active = this.deps.environment();
+      if (
+        active.context === key &&
+        registration.registered &&
+        registration.externalUserId === active.externalUserId
+      ) {
+        this.updateContext(
+          key,
+          {registration},
+          {priceAlertsEnabled: registration.priceAlertsEnabled},
+        );
+      }
+    });
     if (
-      !registration?.registered ||
-      registration.priceAlertsEnabled !== enabled
+      (!change.canCreate && change.enabled === undefined) ||
+      this.deps.environment().context !== key
+    )
+      return;
+    const confirmed = writer.confirmed ?? this.context(key).registration;
+    if (
+      !confirmed?.registered ||
+      confirmed.externalUserId !== this.deps.environment().externalUserId ||
+      (change.enabled !== undefined &&
+        confirmed.priceAlertsEnabled !== change.enabled)
     )
       throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED');
-    if (registration !== previous) this.updateContext(req.key, {registration});
   }
 
   async sync(mode: 'refresh' | 'preferences' | 'recover' = 'refresh') {
@@ -236,7 +296,11 @@ export class PriceAlerts {
     }
     const req = state.request;
     if (req?.key === key && req.user === user) {
-      if (req.status !== 'ready' && req.status !== 'error') return;
+      if (req.status !== 'ready' && req.status !== 'error') {
+        if (mode === 'preferences' && req.status !== 'disabled')
+          await this.preferencesChanged();
+        return;
+      }
       if (
         req.status === 'ready' &&
         req.checkedAt &&
@@ -248,11 +312,21 @@ export class PriceAlerts {
     }
     try {
       const loaded = await this.run('loading', async (request, api) => {
-        const {registration, alerts}: PriceAlertsResponse = await api.list();
+        const writer = this.writer(key);
+        const before = writer.confirmed;
+        const response: PriceAlertsResponse = await api.list();
         if (!this.current(request)) return;
+        // A registration acknowledged since this read started wins over its stale snapshot.
+        if (writer.confirmed === before)
+          writer.confirmed = response.registration;
+        const registration = writer.confirmed ?? response.registration;
+        const {alerts} = response;
+        const latest = this.deps.read();
         this.deps.write(
           applyRules(
-            this.deps.read(),
+            registration.registered
+              ? {...latest, priceAlertsEnabled: registration.priceAlertsEnabled}
+              : latest,
             key,
             {registration, alerts: {}, unresolved: alerts},
             this.deps.catalog(),
@@ -268,16 +342,24 @@ export class PriceAlerts {
 
   async preferencesChanged() {
     const {context: key, pushEnabled, currency} = this.deps.environment();
+    if (!key) return;
+    if (pushEnabled !== undefined) {
+      try {
+        await this.register(key);
+      } catch {
+        /* Next device refresh will retry. */
+      }
+    }
     if (
-      !key ||
-      pushEnabled === undefined ||
-      !this.context(key).registration?.registered ||
-      this.deps.read().request?.status !== 'ready'
+      this.deps.environment().context !== key ||
+      this.deps.read().request?.status !== 'ready' ||
+      !Object.values(this.context(key).alerts).some(
+        ({alert}) => alert.code !== alertCurrency(currency),
+      )
     )
       return;
     try {
       await this.run('preferences', async (req, api) => {
-        await this.register(req, api);
         for (const [id, {alert}] of Object.entries(this.context(key).alerts)) {
           if (
             !this.current(req) ||
@@ -304,18 +386,15 @@ export class PriceAlerts {
 
   async setEnabled(enabled: boolean) {
     const key = this.deps.environment().context;
-    const {request} = this.deps.read();
-    if (request && request.status !== 'ready')
-      throw new PriceAlertsError('NOT_READY');
     if (!key || !this.context(key).registration?.registered) {
+      if (
+        ['loading', 'saving'].includes(this.deps.read().request?.status ?? '')
+      )
+        throw new PriceAlertsError('NOT_READY');
       this.deps.write({...this.deps.read(), priceAlertsEnabled: enabled});
       return;
     }
-    await this.run('preferences', async (req, api) => {
-      await this.register(req, api, enabled);
-      if (this.current(req))
-        this.deps.write({...this.deps.read(), priceAlertsEnabled: enabled});
-    });
+    await this.register(key, {enabled});
   }
 
   catalogChanged() {
@@ -366,7 +445,7 @@ export class PriceAlerts {
     };
     if (!valid()) return;
     return this.run('saving', async (req, api) => {
-      await this.register(req, api);
+      await this.register(req.key, {canCreate: () => this.current(req)});
       if (!this.current(req) || !valid()) return;
       const saved = await api.save(
         coin.selector,
