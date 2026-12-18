@@ -1,6 +1,6 @@
 import axios from 'axios';
 import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
-import {groupWatchlist} from './watchlist.groups';
+import {groupWatchlist, addWatchlistItem} from './watchlist.groups';
 import {PriceAlerts} from './price-alerts';
 import {
   initialWatchlistState,
@@ -335,6 +335,11 @@ describe('reconciling watched contracts against cached markets', () => {
     });
     return {
       service,
+      add(coin: WatchlistState['items'][number]) {
+        const added = addWatchlistItem(state, session.getCoinCatalog(), coin);
+        if (added) state = {...state, items: added};
+        return !!added;
+      },
       list,
       remove,
       get items() {
@@ -357,9 +362,9 @@ describe('reconciling watched contracts against cached markets', () => {
     await first.loadCoinMarkets();
     const original = watchlist(first);
     for (const selector of [ethereum, polygon]) {
-      expect(
-        original.service.add(first.getCoinCatalog().fromSelector(selector)!),
-      ).toBe(true);
+      expect(original.add(first.getCoinCatalog().fromSelector(selector)!)).toBe(
+        true,
+      );
     }
     expect(original.items).toHaveLength(2);
     return JSON.parse(
@@ -521,9 +526,7 @@ describe('reconciling watched contracts against cached markets', () => {
       const catalog = first.getCoinCatalog();
       expect(catalog.isMetadataConfirmed()).toBe(false);
       for (const selector of [ethereum, polygon]) {
-        expect(original.service.add(catalog.fromSelector(selector)!)).toBe(
-          true,
-        );
+        expect(original.add(catalog.fromSelector(selector)!)).toBe(true);
       }
       mockWrite.mockImplementationOnce(() => {
         throw new Error('MMKV write failed');

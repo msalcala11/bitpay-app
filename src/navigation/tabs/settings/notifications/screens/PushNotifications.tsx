@@ -77,6 +77,11 @@ const PushNotifications = () => {
   );
   const alertsAvailable = useAppSelector(selectAlertsAvailable);
   const [updatingAlerts, setUpdatingAlerts] = useState(false);
+  const status = useAppSelector(state => state.WATCHLIST.request?.status);
+  const alertsDisabled =
+    !pushNotifications ||
+    updatingAlerts ||
+    (!!status && status !== 'ready' && status !== 'error');
   const alertBusy = useRef(false);
   const reportPermission = useCallback(
     (result: PermissionPromptResult) => {
@@ -85,7 +90,7 @@ const PushNotifications = () => {
     [dispatch],
   );
   const changeAlerts = async () => {
-    if (alertBusy.current || !pushNotifications) {
+    if (alertBusy.current || alertsDisabled) {
       return;
     }
     alertBusy.current = true;
@@ -152,10 +157,10 @@ const PushNotifications = () => {
                 accessibilityRole="switch"
                 accessibilityState={{
                   checked: pushNotifications && priceAlertsEnabled,
-                  disabled: !pushNotifications || updatingAlerts,
+                  disabled: alertsDisabled,
                 }}
                 accessibilityLabel={t('Price Alerts')}
-                disabled={!pushNotifications || updatingAlerts}
+                disabled={alertsDisabled}
                 onPress={changeAlerts}>
                 <SettingRow style={styles.settingRowContent}>
                   <SettingTitle style={styles.settingTitle}>
@@ -165,7 +170,7 @@ const PushNotifications = () => {
                 <ToggleSwitch
                   onChange={changeAlerts}
                   isEnabled={pushNotifications && priceAlertsEnabled}
-                  isDisabled={!pushNotifications || updatingAlerts}
+                  isDisabled={alertsDisabled}
                 />
               </SettingRowContainer>
               <Hr />

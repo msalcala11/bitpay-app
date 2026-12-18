@@ -8,16 +8,16 @@ import type {
   PriceAlertThreshold,
   PriceAlertsResponse,
 } from '../../api/price-alerts/price-alerts.types';
+import {reviewSheet} from './alert-form';
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
   alertCurrency,
-  findWatchlistRow,
   selectorKey,
   watchlistId,
   watchlistCoin,
   type CoinCatalog,
 } from './coins';
-import {groupsFor, moveWatchlistGroup} from './watchlist.groups';
+import {groupsFor, removalMembers} from './watchlist.groups';
 import {
   updateRegistration,
   updateAlertCurrency,
@@ -44,52 +44,6 @@ interface Dependencies {
   environment: () => AlertEnvironment;
   api: () => Api;
   getBrazeDeviceId: () => Promise<string | null>;
-}
-
-export function alertTarget(
-  state: WatchlistState,
-  catalog: CoinCatalog,
-  requested: WatchlistCoin,
-  key?: string,
-) {
-  const visible = groupsFor(state, catalog, key).map(group => group.coin);
-  return findWatchlistRow(catalog, visible, requested.selector) ?? requested;
-}
-
-export const sameRule = (a?: PriceAlert, b?: PriceAlert) =>
-  a === b ||
-  (!!a &&
-    !!b &&
-    selectorKey(a) === selectorKey(b) &&
-    a.thresholdPct === b.thresholdPct &&
-    a.code === b.code);
-
-// The sheet owns a specific contract and the rule the user reviewed.
-// An incoming list or market change can ask for review, never redirect a write.
-function reviewSheet(
-  state: WatchlistState,
-  catalog: CoinCatalog,
-  draftThreshold?: PriceAlertThreshold,
-) {
-  const sheet = state.alertSheet;
-  if (!sheet?.open || sheet.saved) return state;
-  const coin = alertTarget(state, catalog, sheet.requested ?? sheet.coin);
-  const expected = state.activeContext
-    ? state.contexts[state.activeContext]?.alerts[coin.id]?.alert
-    : undefined;
-  if (coin.id === sheet.coin.id && sameRule(expected, sheet.expected))
-    return state;
-  return {
-    ...state,
-    alertSheet: {
-      ...sheet,
-      coin,
-      expected,
-      isEdit: !!expected,
-      draftThreshold: expected ? undefined : draftThreshold,
-      nonce: sheet.nonce + 1,
-    },
-  };
 }
 
 function applyRules(
@@ -144,11 +98,25 @@ export class PriceAlerts {
     return this.deps.read().contexts[key] ?? emptyAlertContext();
   }
 
+  private updateContext(
+    key: string,
+    patch: Partial<AlertContextState>,
+    changes: Partial<WatchlistState> = {},
+  ) {
+    const state = this.deps.read();
+    this.deps.write({
+      ...state,
+      ...changes,
+      contexts: {...state.contexts, [key]: {...this.context(key), ...patch}},
+    });
+  }
+
   // One active request per signing identity. Conflicting operations fail fast;
   // a late completion cannot update the state of a replacement request.
   private async run<T>(
     status: 'loading' | 'preferences' | 'saving' | 'deleting',
     work: (req: AlertRequest, api: Api) => Promise<T>,
+    targetId?: string,
   ) {
     const {
       context: key,
@@ -165,7 +133,13 @@ export class PriceAlerts {
     )
       throw new PriceAlertsError('NOT_READY');
     const changed = previous?.key !== key || previous.user !== user;
-    const req: AlertRequest = {...(changed ? {} : previous), key, user, status};
+    const req: AlertRequest = {
+      ...(changed ? {} : previous),
+      key,
+      user,
+      status,
+      targetId,
+    };
     this.deps.write({
       ...state,
       request: req,
@@ -174,7 +148,10 @@ export class PriceAlerts {
     });
     const finish = (next: Partial<AlertRequest>) => {
       if (this.current(req))
-        this.deps.write({...this.deps.read(), request: {...req, ...next}});
+        this.deps.write({
+          ...this.deps.read(),
+          request: {...req, ...next, targetId: undefined},
+        });
     };
     try {
       if (!this.current(req)) return;
@@ -241,16 +218,7 @@ export class PriceAlerts {
       registration.priceAlertsEnabled !== enabled
     )
       throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED');
-    if (registration !== previous) {
-      const state = this.deps.read();
-      this.deps.write({
-        ...state,
-        contexts: {
-          ...state.contexts,
-          [req.key]: {...this.context(req.key), registration},
-        },
-      });
-    }
+    if (registration !== previous) this.updateContext(req.key, {registration});
   }
 
   async sync(mode: 'refresh' | 'preferences' | 'recover' = 'refresh') {
@@ -319,23 +287,14 @@ export class PriceAlerts {
           if (alert.code === alertCurrency(currency)) continue;
           const saved = await updateAlertCurrency(api, alert, currency);
           if (!this.current(req)) return;
-          const context = this.context(key);
-          const state = this.deps.read();
-          this.deps.write(
-            reviewSheet(
-              {
-                ...state,
-                contexts: {
-                  ...state.contexts,
-                  [key]: {
-                    ...context,
-                    alerts: {...context.alerts, [id]: {alert: saved}},
-                  },
-                },
-              },
-              this.deps.catalog(),
-            ),
-          );
+          if (selectorKey(saved) !== selectorKey(alert))
+            throw new PriceAlertsError(
+              'PRICE_ALERTS_REQUEST_FAILED',
+              undefined,
+              true,
+            );
+          const alerts = {...this.context(key).alerts, [id]: {alert: saved}};
+          this.updateContext(key, {alerts});
         }
       });
     } catch {
@@ -345,10 +304,8 @@ export class PriceAlerts {
 
   async setEnabled(enabled: boolean) {
     const key = this.deps.environment().context;
-    if (
-      this.deps.read().request &&
-      this.deps.read().request?.status !== 'ready'
-    )
+    const {request} = this.deps.read();
+    if (request && request.status !== 'ready')
       throw new PriceAlertsError('NOT_READY');
     if (!key || !this.context(key).registration?.registered) {
       this.deps.write({...this.deps.read(), priceAlertsEnabled: enabled});
@@ -359,28 +316,6 @@ export class PriceAlerts {
       if (this.current(req))
         this.deps.write({...this.deps.read(), priceAlertsEnabled: enabled});
     });
-  }
-
-  add(coin: WatchlistCoin) {
-    const state = this.deps.read(),
-      catalog = this.deps.catalog();
-    if (
-      state.items.some(item => item.id === coin.id) ||
-      findWatchlistRow(catalog, state.items, coin.selector)
-    )
-      return false;
-    if (groupsFor(state, catalog).length >= WATCHLIST_MAX_ASSETS)
-      throw new PriceAlertsError('WATCHLIST_FULL');
-    this.deps.write({...state, items: [...state.items, watchlistCoin(coin)]});
-    return true;
-  }
-
-  reorder(id: string, to: number) {
-    const state = this.deps.read();
-    const move = moveWatchlistGroup(state, this.deps.catalog(), id, to);
-    if (!move) return;
-    this.deps.write({...state, items: move.items});
-    return move.event;
   }
 
   catalogChanged() {
@@ -416,7 +351,7 @@ export class PriceAlerts {
           !current.alertSheet.open
         )
           return false;
-        const reviewed = reviewSheet(current, this.deps.catalog(), threshold);
+        const reviewed = reviewSheet(current, this.deps.catalog());
         if (reviewed !== current) {
           this.deps.write(reviewed);
           return false;
@@ -445,25 +380,24 @@ export class PriceAlerts {
           undefined,
           true,
         );
-      const latest = this.deps.read(),
-        context = this.context(req.key);
+      const latest = this.deps.read();
       const items = latest.items.some(item => item.id === coin.id)
         ? latest.items
         : [...latest.items, watchlistCoin(coin)];
-      this.deps.write({
-        ...latest,
-        items,
-        contexts: {
-          ...latest.contexts,
-          [req.key]: {
-            ...context,
-            alerts: {...context.alerts, [coin.id]: {alert: saved}},
-          },
+      const alerts = {
+        ...this.context(req.key).alerts,
+        [coin.id]: {alert: saved},
+      };
+      this.updateContext(
+        req.key,
+        {alerts},
+        {
+          items,
+          ...(sheet && latest.alertSheet === sheet
+            ? {alertSheet: {...sheet, saved: true}}
+            : {}),
         },
-        ...(sheet && latest.alertSheet === sheet
-          ? {alertSheet: {...sheet, saved: true}}
-          : {}),
-      });
+      );
       return saved;
     });
   }
@@ -473,46 +407,55 @@ export class PriceAlerts {
       key = this.deps.environment().context;
     const context = key && this.context(key);
     const alert = context ? context.alerts[coin.id]?.alert : undefined;
-    const group = groupsFor(state, this.deps.catalog(), key).find(
-      g => g.coin.id === coin.id,
-    );
-    const members = new Set(group?.members.map(item => item.id) ?? [coin.id]);
-    const remaining = () =>
-      this.deps.read().items.filter(item => !members.has(item.id));
+    const members = removalMembers(state, this.deps.catalog(), coin.id);
+    const remaining = () => {
+      const current = this.deps.read();
+      const stillGrouped = removalMembers(
+        current,
+        this.deps.catalog(),
+        coin.id,
+      );
+      return current.items.filter(
+        item => !(members.includes(item.id) && stillGrouped.includes(item.id)),
+      );
+    };
     if (!alert) {
       if (!removeRow) return;
       if (
-        !context ||
-        !context.registration ||
         !state.request ||
         !this.current(state.request) ||
         state.request.uncertain ||
-        !['ready', 'error'].includes(state.request.status)
+        (state.request.status !== 'disabled' &&
+          (!context ||
+            !context.registration ||
+            !['ready', 'error'].includes(state.request.status)))
       )
         throw new PriceAlertsError('NOT_READY');
       this.deps.write({...state, items: remaining()});
       return;
     }
-    return this.run('deleting', async (req, api) => {
-      const result = await api.remove(alert);
-      if (!this.current(req)) return;
-      if (result?.disabled !== true)
-        throw new PriceAlertsError(
-          'PRICE_ALERTS_REQUEST_FAILED',
-          undefined,
-          true,
+    return this.run(
+      'deleting',
+      async (req, api) => {
+        const result = await api.remove(alert);
+        if (!this.current(req)) return;
+        if (result?.disabled !== true)
+          throw new PriceAlertsError(
+            'PRICE_ALERTS_REQUEST_FAILED',
+            undefined,
+            true,
+          );
+        const alerts = {...this.context(req.key).alerts};
+        delete alerts[coin.id];
+        this.updateContext(
+          req.key,
+          {alerts},
+          removeRow ? {items: remaining()} : {},
         );
-      const latest = this.deps.read(),
-        confirmed = this.context(req.key);
-      const alerts = {...confirmed.alerts};
-      delete alerts[coin.id];
-      this.deps.write({
-        ...latest,
-        items: removeRow ? remaining() : latest.items,
-        contexts: {...latest.contexts, [req.key]: {...confirmed, alerts}},
-      });
-      return alert;
-    });
+        return alert;
+      },
+      coin.id,
+    );
   }
 
   remove(coin: WatchlistCoin) {

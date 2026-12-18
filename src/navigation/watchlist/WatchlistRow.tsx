@@ -1,6 +1,6 @@
 import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
 import React from 'react';
-import {View, StyleSheet} from 'react-native';
+import {ActivityIndicator, View, StyleSheet} from 'react-native';
 import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import {useReorderableDrag} from 'react-native-reorderable-list';
 import {useNavigation} from '@react-navigation/native';
@@ -111,7 +111,14 @@ export const WatchlistRow = ({
   const index = useAppSelector(state =>
     selectWatchlistItems(state).findIndex(item => item.id === coin.id),
   );
-  const remove = () => dispatch(removeCoinFromUi(coin, context));
+  const request = useAppSelector(state => state.WATCHLIST.request);
+  const blocked =
+    request && !['ready', 'error', 'disabled'].includes(request.status);
+  const deleting =
+    request?.status === 'deleting' && request.targetId === coin.id;
+  const remove = () => {
+    if (!blocked) void dispatch(removeCoinFromUi(coin, context));
+  };
   const open = () => {
     if (!edit) {
       navigation.navigate('ExchangeRate', {
@@ -139,8 +146,9 @@ export const WatchlistRow = ({
           style={[styles.touch, {marginLeft: -10}]}
           accessibilityRole="button"
           accessibilityLabel={t('Remove {{coin}}', {coin: coin.name})}
+          disabled={blocked}
           onPress={remove}>
-          <Remove width={24} height={24} />
+          {deleting ? <ActivityIndicator /> : <Remove width={24} height={24} />}
         </TouchableOpacity>
       ) : null}
       <View style={styles.content}>
@@ -210,8 +218,9 @@ export const WatchlistRow = ({
           touchableLibrary="react-native"
           style={styles.swipe}
           accessible={false}
+          disabled={blocked}
           onPress={remove}>
-          <Remove width={24} height={24} />
+          {deleting ? <ActivityIndicator /> : <Remove width={24} height={24} />}
         </TouchableOpacity>
       )}
       overshootRight={false}>

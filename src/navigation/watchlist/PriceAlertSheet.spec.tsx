@@ -3,17 +3,32 @@ import {act, fireEvent, render} from '@testing-library/react-native';
 import PriceAlertSheet from './PriceAlertSheet';
 import {buildCoinCatalog} from '../../store/watchlist/coins';
 import {PriceAlerts} from '../../store/watchlist/price-alerts';
+import {bindAlertSheet} from '../../store/watchlist/alert-form';
 import {closePriceAlert, saveAlertFromUi} from './watchlistUi.effects';
 import haptic from '../../components/haptic-feedback/haptic';
 
+import {watchlistReducer} from '../../store/watchlist/watchlist.reducer';
+
 let mockState: any;
 let mockSave: Promise<boolean>;
-const mockDispatch = jest.fn((action: any) =>
-  action.type === 'SAVE' ? mockSave : action,
-);
+const mockListeners = new Set<() => void>();
+const mockDispatch = jest.fn((action: any) => {
+  if (action.type === 'WATCHLIST/DRAFT_THRESHOLD') {
+    mockState.WATCHLIST = watchlistReducer(mockState.WATCHLIST, action);
+    mockListeners.forEach(notify => notify());
+  }
+  return action.type === 'SAVE' ? mockSave : action;
+});
 jest.mock('../../utils/hooks', () => ({
   useAppDispatch: () => mockDispatch,
-  useAppSelector: (selector: any) => selector(mockState),
+  useAppSelector: (selector: any) =>
+    require('react').useSyncExternalStore(
+      (fn: () => void) => {
+        mockListeners.add(fn);
+        return () => mockListeners.delete(fn);
+      },
+      () => selector(mockState),
+    ),
 }));
 jest.mock('../../contexts', () => ({useTheme: () => ({dark: false})}));
 jest.mock('../../components/haptic-feedback/haptic', () => jest.fn());
@@ -72,6 +87,8 @@ beforeEach(() => {
   mockSave = Promise.resolve(true);
   mockState = {
     WATCHLIST: {
+      request: {status: 'ready'},
+      permissionAllowed: false,
       alertSheet: {
         coin: {id: 'coin:btc', name: 'Bitcoin'},
         context: 'Watchlist',
@@ -163,11 +180,23 @@ it('limits the hidden threshold to the first chip and the current sheet', () => 
     true,
   );
   fireEvent(view.getByText('5%'), 'longPress');
-  mockState.WATCHLIST.alertSheet = {
-    ...mockState.WATCHLIST.alertSheet,
-    nonce: 43,
-    coin: {id: 'coin:eth', name: 'Ethereum'},
+  const catalog = buildCoinCatalog([], {
+    tokenDataByAddress: {},
+    tokenOptionsByAddress: {},
+  });
+  const eth = {
+    id: 'coin:eth',
+    name: 'Ethereum',
+    symbol: 'ETH',
+    selector: {coin: 'eth'},
+    image: {builtin: 'eth'},
   };
+  mockState.WATCHLIST.alertSheet = bindAlertSheet(
+    {...mockState.WATCHLIST, items: []},
+    catalog,
+    eth,
+    'Watchlist',
+  );
   view.rerender(<PriceAlertSheet />);
   expect(view.queryByText('0.1%')).toBeNull();
   expect(view.getByLabelText('10%').props.accessibilityState.checked).toBe(
@@ -205,12 +234,13 @@ it('replaces the draft threshold with the existing alert when a market is confir
     items: [eth],
     activeContext: 'active',
     contexts: {active: mockState.context},
-    alertSheet: {
-      ...mockState.WATCHLIST.alertSheet,
-      coin: polygon,
-      afterAdd: false,
-    },
   };
+  mockState.WATCHLIST.alertSheet = bindAlertSheet(
+    mockState.WATCHLIST,
+    catalog,
+    polygon,
+    'PriceChart',
+  );
   const service = new PriceAlerts({
     catalog: () => catalog,
     read: () => mockState.WATCHLIST,

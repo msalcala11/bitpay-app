@@ -11,13 +11,23 @@ import type {
   WatchlistCoin,
   WatchlistState,
 } from '../../store/watchlist/watchlist.models';
-import {selectWatchlistItems} from '../../store/watchlist/watchlist.groups';
+import {getCoinCatalog} from '../../store/watchlist/coin-registry';
+import {
+  bindAlertSheet,
+  reviewSheet,
+  sameRule,
+} from '../../store/watchlist/alert-form';
+import {
+  removalMembers,
+  selectWatchlistItems,
+} from '../../store/watchlist/watchlist.groups';
 import {updateWatchlist} from '../../store/watchlist/watchlist.reducer';
 import {showBottomNotificationModal} from '../../store/app/app.actions';
 import {selectAlertsAvailable} from '../../store/watchlist/watchlist.selectors';
 import {selectAlertContext} from '../../store/watchlist/watchlist.selectors';
 import {
   addWatchlistCoin,
+  syncPriceAlerts,
   removeWatchlistCoin,
   reorderWatchlist,
   savePriceAlert,
@@ -96,12 +106,16 @@ export const addCoinFromUi =
 export const confirmRemoveWatchlistCoin =
   (coin: WatchlistCoin, context: 'PriceChart' | 'WalletDetails'): Effect =>
   (dispatch, getState) => {
-    const hasAlert = !!selectAlertContext(getState())?.alerts[coin.id];
+    const state = getState();
+    const expected = selectAlertContext(state)?.alerts[coin.id]?.alert;
+    const members = (watchlist: WatchlistState) =>
+      removalMembers(watchlist, getCoinCatalog(), coin.id);
+    const original = members(state.WATCHLIST);
     dispatch(
       showBottomNotificationModal({
         type: 'warning',
         title: t('Remove from watchlist?'),
-        message: hasAlert
+        message: expected
           ? t('{{coin}} and its price alert will be removed.', {
               coin: coin.name,
             })
@@ -114,14 +128,29 @@ export const confirmRemoveWatchlistCoin =
           {
             text: t('Remove'),
             primary: true,
-            action: () => dispatch(removeCoinFromUi(coin, context)),
+            action: () => {
+              const current = getState();
+              const next = members(current.WATCHLIST);
+              if (
+                current.WATCHLIST.activeContext !==
+                  state.WATCHLIST.activeContext ||
+                !sameRule(
+                  expected,
+                  selectAlertContext(current)?.alerts[coin.id]?.alert,
+                ) ||
+                original.length !== next.length ||
+                original.some(id => !next.includes(id))
+              )
+                return;
+              return dispatch(removeCoinFromUi(coin, context));
+            },
           },
           {text: t('Cancel'), action: () => {}},
         ],
       }),
     );
   };
-export const showPriceAlertError = (): Effect => dispatch =>
+export const showPriceAlertError = (): Effect => (dispatch, getState) =>
   dispatch(
     showBottomNotificationModal({
       type: 'error',
@@ -129,7 +158,17 @@ export const showPriceAlertError = (): Effect => dispatch =>
       message: t('Unable to update price alerts. Please try again.'),
       modalLibrary: 'bottom-sheet',
       enableBackdropDismiss: true,
-      actions: [{text: t('OK'), primary: true, action: () => {}}],
+      actions:
+        getState().WATCHLIST.request?.status === 'error'
+          ? [
+              {
+                text: t('Retry'),
+                primary: true,
+                action: () => dispatch(syncPriceAlerts()),
+              },
+              {text: t('Cancel'), action: () => {}},
+            ]
+          : [{text: t('OK'), primary: true, action: () => {}}],
     }),
   );
 
@@ -151,16 +190,13 @@ export const openPriceAlert =
     dispatch(
       updateWatchlist({
         ...state.WATCHLIST,
-        alertSheet: {
+        alertSheet: bindAlertSheet(
+          state.WATCHLIST,
+          getCoinCatalog(),
           coin,
-          identity: state.WATCHLIST.activeContext,
-          expected: selectAlertContext(state)?.alerts[coin.id]?.alert,
           context,
           afterAdd,
-          isEdit: !!selectAlertContext(state)?.alerts[coin.id],
-          open: true,
-          nonce: Date.now(),
-        },
+        ),
       }),
     );
   };
@@ -213,9 +249,16 @@ export const removeCoinFromUi =
     if (!getState().WATCHLIST.items.some(item => item.id === coin.id)) {
       return;
     }
+    const identity = getState().WATCHLIST.activeContext;
+    const expected = selectAlertContext(getState())?.alerts[coin.id];
     let alert;
     try {
       alert = await dispatch(removeWatchlistCoin(coin));
+      if (
+        identity !== getState().WATCHLIST.activeContext ||
+        (expected && !alert)
+      )
+        return;
     } catch {
       dispatch(showPriceAlertError());
       return;
@@ -292,8 +335,28 @@ export const saveAlertFromUi =
     return saved;
   };
 export const turnOffAlertFromUi =
-  (coin: WatchlistCoin, context: AlertScreenContext): Effect<Promise<void>> =>
-  async dispatch => {
+  (
+    coin: WatchlistCoin,
+    context: AlertScreenContext,
+    nonce: number,
+  ): Effect<Promise<boolean>> =>
+  async (dispatch, getState) => {
+    const state = getState().WATCHLIST;
+    const sheet = state.alertSheet;
+    if (
+      !sheet?.open ||
+      !sheet.isEdit ||
+      sheet.saved ||
+      sheet.nonce !== nonce ||
+      sheet.coin.id !== coin.id ||
+      sheet.identity !== state.activeContext
+    )
+      return false;
+    const reviewed = reviewSheet(state, getCoinCatalog());
+    if (reviewed !== state) {
+      dispatch(updateWatchlist(reviewed));
+      return false;
+    }
     const alert = await dispatch(turnOffPriceAlert(coin));
     if (alert) {
       dispatch(
@@ -305,6 +368,7 @@ export const turnOffAlertFromUi =
         }),
       );
     }
+    return !!alert;
   };
 export const skipPriceAlert =
   (coin: WatchlistCoin): Effect =>

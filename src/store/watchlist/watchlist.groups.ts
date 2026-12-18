@@ -1,7 +1,9 @@
 import {createSelector} from 'reselect';
 import type {RootState} from '..';
 import {getCoinCatalog} from './coin-registry';
-import type {CoinCatalog} from './coins';
+import {findWatchlistRow, watchlistCoin, type CoinCatalog} from './coins';
+import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
+import {PriceAlertsError} from '../../api/price-alerts';
 import type {
   AlertContextState,
   WatchlistCoin,
@@ -58,6 +60,18 @@ export const selectWatchlistItems = createSelector(
       : groupWatchlist(items, catalog, alerts).map(group => group.coin),
 );
 
+// Only an explicit removal can delete a group. Never use a stale alias to
+// remove another contract or expand a removal while DELETE is in flight.
+export function removalMembers(
+  state: WatchlistState,
+  catalog: CoinCatalog,
+  id: string,
+) {
+  if (!catalog.isMetadataConfirmed()) return [id];
+  const group = groupsFor(state, catalog).find(row => row.coin.id === id);
+  return group?.members.map(item => item.id) ?? [id];
+}
+
 export const moveWatchlistGroup = (
   state: WatchlistState,
   catalog: CoinCatalog,
@@ -80,3 +94,23 @@ export const moveWatchlistGroup = (
     },
   };
 };
+
+export function addWatchlistItem(
+  state: WatchlistState,
+  catalog: CoinCatalog,
+  coin: WatchlistCoin,
+) {
+  if (
+    state.request?.status === 'saving' ||
+    state.request?.status === 'deleting'
+  )
+    return;
+  if (
+    state.items.some(item => item.id === coin.id) ||
+    findWatchlistRow(catalog, state.items, coin.selector)
+  )
+    return;
+  if (groupsFor(state, catalog).length >= WATCHLIST_MAX_ASSETS)
+    throw new PriceAlertsError('WATCHLIST_FULL');
+  return [...state.items, watchlistCoin(coin)];
+}

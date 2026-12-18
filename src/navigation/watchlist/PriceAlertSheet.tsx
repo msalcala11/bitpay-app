@@ -36,6 +36,7 @@ import {
 } from './watchlistUi.effects';
 import type {PriceAlertThreshold} from '../../api/price-alerts/price-alerts.types';
 import type {WatchlistState} from '../../store/watchlist/watchlist.models';
+import {syncPriceAlerts} from '../../store/watchlist/watchlist.effects';
 import {showBottomNotificationModal} from '../../store/app/app.actions';
 
 export const ThresholdChips = ({
@@ -129,9 +130,17 @@ const AlertForm = ({
   const alert = useAppSelector(
     state => selectAlertContext(state)?.alerts[sheet.coin.id]?.alert,
   );
-  const [threshold, setThreshold] = useState<PriceAlertThreshold>(
-    alert?.thresholdPct || 10,
+  const status = useAppSelector(state => state.WATCHLIST.request?.status);
+  const permissionKnown = useAppSelector(
+    state => state.WATCHLIST.permissionAllowed !== undefined,
   );
+  const ready = status === 'ready' && permissionKnown;
+  const retry = status === 'error' || !status;
+  const threshold =
+    sheet.draftThreshold ??
+    sheet.expected?.thresholdPct ??
+    alert?.thresholdPct ??
+    10;
   const [buttonState, setButtonState] = useState<ButtonState>(null);
   const busy = useRef(false);
   const mounted = useRef(true);
@@ -146,7 +155,7 @@ const AlertForm = ({
     };
   }, []);
   const save = async () => {
-    if (busy.current) {
+    if (!ready || busy.current) {
       return;
     }
     busy.current = true;
@@ -197,8 +206,12 @@ const AlertForm = ({
             primary: true,
             action: async () => {
               try {
-                await dispatch(turnOffAlertFromUi(sheet.coin, sheet.context));
-                dispatch(closePriceAlert(false, sheet.nonce));
+                if (
+                  await dispatch(
+                    turnOffAlertFromUi(sheet.coin, sheet.context, sheet.nonce),
+                  )
+                )
+                  dispatch(closePriceAlert(false, sheet.nonce));
               } catch {
                 dispatch(showPriceAlertError());
               }
@@ -225,16 +238,39 @@ const AlertForm = ({
         </BaseText>
         <ThresholdChips
           value={threshold}
-          onChange={setThreshold}
+          onChange={value =>
+            dispatch({
+              type: 'WATCHLIST/DRAFT_THRESHOLD',
+              threshold: value,
+              nonce: sheet.nonce,
+            })
+          }
           disabled={!!buttonState}
         />
         <View style={{alignSelf: 'stretch', marginTop: 8}}>
-          <Button state={buttonState} onPress={save}>
-            {t('Save Price Alert')}
-          </Button>
+          {retry ? (
+            <>
+              <BaseText>
+                {t('Unable to update price alerts. Please try again.')}
+              </BaseText>
+              <Button onPress={() => dispatch(syncPriceAlerts())}>
+                {t('Retry')}
+              </Button>
+            </>
+          ) : (
+            <Button
+              state={buttonState || (!ready ? 'loading' : null)}
+              disabled={!ready || !!buttonState}
+              onPress={save}>
+              {t('Save Price Alert')}
+            </Button>
+          )}
         </View>
         {sheet.isEdit ? (
-          <Button buttonType="link" disabled={!!buttonState} onPress={turnOff}>
+          <Button
+            buttonType="link"
+            disabled={!ready || !!buttonState}
+            onPress={turnOff}>
             {t('Turn Off Price Alert')}
           </Button>
         ) : sheet.afterAdd ? (

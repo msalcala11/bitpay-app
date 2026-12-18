@@ -11,6 +11,7 @@ import type {AppDispatch} from '../../utils/hooks';
 import {loadCoinMarkets, subscribeCoinCatalog} from './coin-registry';
 import {
   seedDefaultWatchlist,
+  syncPriceAlerts,
   refreshAlertPreferences,
   reconcileWatchlistCatalog,
   setAlertPermission,
@@ -89,6 +90,14 @@ export const useWatchlistLifecycle = () => {
         return;
       }
       fingerprint = next;
+      // Invalidate a previous signing identity immediately, even on a rapid switch back.
+      if (
+        WATCHLIST.request?.key !== context ||
+        WATCHLIST.request?.user !== APP.brazeEid
+      ) {
+        void dispatch(syncPriceAlerts());
+        return;
+      }
       // Let an explicit toggle in the same event take precedence over a passive refresh.
       void Promise.resolve().then(() => {
         if (!disposed && next === fingerprint)

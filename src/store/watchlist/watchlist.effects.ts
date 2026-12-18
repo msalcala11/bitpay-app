@@ -6,6 +6,7 @@ import {BrazeWrapper} from '../../lib/Braze';
 import type {PriceAlertThreshold} from '../../api/price-alerts/price-alerts.types';
 import {getCoinCatalog} from './coin-registry';
 import {PriceAlerts} from './price-alerts';
+import {addWatchlistItem, moveWatchlistGroup} from './watchlist.groups';
 import {needsDefaultOrder, updateWatchlist} from './watchlist.reducer';
 import {fetchAssetMetadata, orderByMarketCap} from './asset-metadata';
 import {selectorKey} from './coins';
@@ -82,16 +83,31 @@ export const reconcileWatchlistCatalog = (): Effect => (dispatch, getState) =>
   alertsFor(dispatch, getState).catalogChanged();
 export const addWatchlistCoin =
   (coin: WatchlistCoin): Effect<boolean> =>
-  (dispatch, getState) =>
-    alertsFor(dispatch, getState).add(coin);
+  (dispatch, getState) => {
+    const state = getState().WATCHLIST;
+    const items = addWatchlistItem(state, getCoinCatalog(), coin);
+    if (!items) return false;
+    dispatch(updateWatchlist({...state, items}));
+    return true;
+  };
 export const removeWatchlistCoin =
   (coin: WatchlistCoin): Effect<ReturnType<PriceAlerts['remove']>> =>
   (dispatch, getState) =>
     alertsFor(dispatch, getState).remove(coin);
 export const reorderWatchlist =
-  (id: string, to: number): Effect<ReturnType<PriceAlerts['reorder']>> =>
-  (dispatch, getState) =>
-    alertsFor(dispatch, getState).reorder(id, to);
+  (
+    id: string,
+    to: number,
+  ): Effect<
+    NonNullable<ReturnType<typeof moveWatchlistGroup>>['event'] | undefined
+  > =>
+  (dispatch, getState) => {
+    const state = getState().WATCHLIST;
+    const move = moveWatchlistGroup(state, getCoinCatalog(), id, to);
+    if (!move) return;
+    dispatch(updateWatchlist({...state, items: move.items}));
+    return move.event;
+  };
 export const savePriceAlert =
   (
     coin: WatchlistCoin,

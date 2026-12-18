@@ -38,6 +38,7 @@ export interface AlertRequest {
     | 'preferences'
     | 'error'
     | 'disabled';
+  targetId?: string;
   checkedAt?: number;
   uncertain?: boolean;
 }
@@ -54,7 +55,7 @@ export interface WatchlistState {
   permissionAllowed: boolean | undefined;
   alertSheet?: {
     coin: WatchlistCoin;
-    requested?: WatchlistCoin;
+    requested: WatchlistCoin;
     identity?: string;
     expected?: PriceAlert;
     draftThreshold?: PriceAlertThreshold;

@@ -141,6 +141,12 @@ export const watchlistReducer = (
   state = initialWatchlistState,
   action: AnyAction,
 ): WatchlistState => {
+  if (action.type === 'WATCHLIST/DRAFT_THRESHOLD') {
+    const sheet = state.alertSheet;
+    if (!sheet?.open || sheet.saved || sheet.nonce !== action.nonce)
+      return state;
+    return {...state, alertSheet: {...sheet, draftThreshold: action.threshold}};
+  }
   if (action.type !== 'WATCHLIST/UPDATE') return state;
   const next: WatchlistState = action.payload;
   // Once customized, even a list manually reordered back to the defaults is user-owned.

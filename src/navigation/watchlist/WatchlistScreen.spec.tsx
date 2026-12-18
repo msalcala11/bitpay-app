@@ -71,7 +71,8 @@ beforeEach(() => {
   jest.useFakeTimers();
   mockState = {
     WATCHLIST: {
-      items: [{id: 'coin:btc', name: 'Bitcoin'}],
+      items: [{id: 'coin:btc', name: 'Bitcoin', selector: {coin: 'btc'}}],
+      contexts: {},
       lastAdded: {id: 'coin:btc', nonce: 1},
     },
   };
