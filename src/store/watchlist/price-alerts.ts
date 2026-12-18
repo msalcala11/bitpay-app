@@ -363,7 +363,21 @@ export class PriceAlerts {
           )
             return;
           if (alert.code === alertCurrency(currency)) continue;
-          const saved = await updateAlertCurrency(api, alert, currency);
+          let saved: PriceAlert;
+          try {
+            saved = await updateAlertCurrency(api, alert, currency);
+          } catch (cause) {
+            const error = priceAlertsError(cause);
+            // BWS validates each rule, including thresholds no longer offered.
+            // Keep a rejected rule unchanged. Shared failures stop the pass.
+            if (
+              !error.outcomeUnknown &&
+              error.code === 'PRICE_ALERTS_REQUEST_FAILED' &&
+              (error.status === 400 || error.status === 422)
+            )
+              continue;
+            throw error;
+          }
           if (!this.current(req)) return;
           if (selectorKey(saved) !== selectorKey(alert))
             throw new PriceAlertsError(

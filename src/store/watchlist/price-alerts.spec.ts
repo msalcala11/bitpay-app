@@ -822,3 +822,89 @@ it('applies the limit to saved assets for new alerts even when two rows share a 
   await h.service.save(pol, 20);
   expect(h.api.save).toHaveBeenCalledWith(polygonUsdc, 20, 'USD');
 });
+it('a rejected legacy threshold does not block fiat updates for all the following rules', async () => {
+  const h = harness();
+  h.register();
+  h.held.set(selectorKey(btc.selector), alert(btc.selector, 0.1));
+  h.held.set(usdc.id, alert(usdc.selector, 10));
+  await h.service.sync();
+  h.env = {...h.env, currency: 'EUR'};
+  const save = h.api.save.getMockImplementation()!;
+  h.api.save.mockImplementation(async (selector, threshold, code) => {
+    if (threshold === 0.1)
+      throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 400);
+    return save(selector, threshold, code);
+  });
+  await h.service.preferencesChanged();
+  expect(h.held.get('native:btc')?.code).toBe('USD');
+  expect(h.context.alerts[btc.id].alert.code).toBe('USD');
+  expect(h.context.alerts[usdc.id].alert.code).toBe('EUR');
+  expect(h.api.save).toHaveBeenCalledTimes(2);
+  h.advance();
+  await h.service.sync();
+  expect(h.held.get(usdc.id)?.code).toBe('EUR');
+  expect(h.context.alerts[usdc.id].alert.code).toBe('EUR');
+});
+
+it.each([
+  new PriceAlertsError('NOT_AUTHORIZED', 400),
+  new PriceAlertsError('PRICE_ALERTS_UNREGISTERED', 400),
+  new PriceAlertsError('PRICE_ALERTS_DISABLED', 400),
+  new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 401),
+  new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 403),
+  new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 429),
+  new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 500, true),
+  new Error('connection lost'),
+])(
+  'stops the currency pass on a shared or uncertain failure %#',
+  async failure => {
+    const h = harness();
+    h.register();
+    h.held.set('native:btc', alert());
+    h.held.set(usdc.id, alert(usdc.selector));
+    await h.service.sync();
+    h.api.save.mockRejectedValueOnce(failure);
+    h.env = {...h.env, currency: 'EUR'};
+    await h.service.preferencesChanged();
+    await tick();
+    expect(h.api.save).toHaveBeenCalledTimes(1);
+    expect(h.held.get(usdc.id)?.code).toBe('USD');
+  },
+);
+it('does not overlap a currency PUT with a foreground edit or deletion', async () => {
+  const h = await ready();
+  await h.service.save(btc, 15);
+  const gate = deferred<PriceAlert>();
+  h.api.save.mockReturnValueOnce(gate.promise);
+  h.env = {...h.env, currency: 'EUR'};
+  const changing = h.service.preferencesChanged();
+  await tick();
+  expect(h.state.request?.status).toBe('preferences');
+  await expect(h.service.turnOff(btc)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  await expect(h.service.save(btc, 5)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  expect(h.api.remove).not.toHaveBeenCalled();
+  gate.resolve(alert(btc.selector, 15, 'EUR'));
+  await changing;
+  expect(h.context.alerts[btc.id].alert.code).toBe('EUR');
+  await h.service.turnOff(btc);
+  expect(h.context.alerts[btc.id]).toBeUndefined();
+});
+it('does not recreate an alert removed while a currency refresh is checking the native device', async () => {
+  const h = await ready();
+  await h.service.save(btc, 15);
+  h.api.save.mockClear();
+  const gate = deferred<string>();
+  h.getBrazeDeviceId.mockReturnValueOnce(gate.promise);
+  h.env = {...h.env, currency: 'EUR'};
+  const refresh = h.service.preferencesChanged();
+  await tick();
+  await h.service.remove(btc);
+  gate.resolve(device);
+  await refresh;
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.held.size).toBe(0);
+});
