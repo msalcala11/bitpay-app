@@ -953,6 +953,8 @@ it('keeps an acknowledged explicit opt-out successful if a later device repair f
   await pref;
   expect(h.state.priceAlertsEnabled).toBe(false);
   await expect(toggle).resolves.toBeUndefined();
+  await tick();
+  expect(h.api.register).toHaveBeenCalledTimes(2);
 });
 
 it.each([otherDevice, null])(
@@ -1282,3 +1284,165 @@ it('does not turn a registration rate limit into a currency update when the aler
   expect(h.api.list).toHaveBeenCalledTimes(2);
   expect(h.api.save).not.toHaveBeenCalled();
 });
+
+it('preserves an applied opt-out when retrying a first save after two lost registration responses', async () => {
+  const h = await ready();
+  h.env = {...h.env, pushEnabled: true};
+  const write = h.api.register.getMockImplementation()!;
+  const lostResponse: typeof write = async fields => {
+    await write(fields);
+    throw new Error('response lost after commit');
+  };
+  // BWS commits both requests in order. Neither recovery GET completes.
+  h.api.register
+    .mockImplementationOnce(lostResponse)
+    .mockImplementationOnce(lostResponse);
+  h.api.list
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'));
+  await expect(h.service.save(btc, 10)).rejects.toThrow();
+  await expect(h.service.setEnabled(false)).rejects.toThrow();
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect((await h.api.list()).registration).toMatchObject({
+    registered: true,
+    priceAlertsEnabled: false,
+  });
+
+  // The user retries the rule only. Explicit opt-in has never been requested.
+  await h.service.save(btc, 10);
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+  expect(h.api.register).toHaveBeenCalledTimes(2);
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  expect((await h.api.list()).registration).toMatchObject({
+    priceAlertsEnabled: false,
+  });
+});
+
+it('waits for confirmed absence before resending first registration defaults', async () => {
+  const h = await ready();
+  h.api.register.mockRejectedValueOnce(new Error('timeout'));
+  h.api.list
+    .mockRejectedValueOnce(new Error('recovery failed'))
+    .mockRejectedValueOnce(new Error('still offline'));
+
+  await expect(h.service.save(btc, 10)).rejects.toThrow();
+  await expect(h.service.save(btc, 10)).rejects.toThrow();
+  expect(h.api.register).toHaveBeenCalledTimes(1);
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.state.request).toMatchObject({status: 'ready', uncertain: false});
+
+  await h.service.save(btc, 10);
+  expect(h.calls.slice(-3)).toEqual(['list', 'register', 'save:native:btc']);
+  expect(h.api.register).toHaveBeenCalledTimes(2);
+});
+
+it('repairs the active profile when the first registration is confirmed by recovery after an account switch', async () => {
+  const h = await ready();
+  h.env = {...h.env, pushEnabled: true};
+  const write = h.api.register.getMockImplementation()!;
+  const commit = deferred<void>();
+  const recovery = deferred<void>();
+  h.api.register.mockImplementationOnce(async fields => {
+    await commit.promise;
+    await write(fields);
+    throw new Error('response lost after commit');
+  });
+  const saving = h.service.save(btc, 5);
+  await tick();
+  expect(h.api.register).toHaveBeenCalledWith(
+    expect.objectContaining({externalUserId: 'braze-A'}),
+  );
+  h.env = {...h.env, externalUserId: 'braze-B'};
+  const switched = h.service.sync();
+  await tick();
+  expect(h.context.registration).toMatchObject({registered: false});
+
+  // The recovery GET is the first read to see the registration for A.
+  const read = h.api.list.getMockImplementation()!;
+  h.api.list.mockImplementationOnce(async () => {
+    await recovery.promise;
+    return read();
+  });
+  commit.resolve();
+  await tick();
+  recovery.resolve();
+  await Promise.all([saving.catch(() => undefined), switched]);
+  await tick();
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.api.register.mock.calls.slice(1)).toEqual([
+    [{externalUserId: 'braze-B'}],
+  ]);
+  expect((await h.api.list()).registration).toMatchObject({
+    externalUserId: 'braze-B',
+  });
+});
+
+it('repairs a push mismatch first discovered by the parallel list after the device check finished', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  expect(h.context.registration).toMatchObject({pushEnabled: false});
+  // Simulate drift between the last verified registration and the server.
+  await h.api.register({pushEnabled: true, priceAlertsEnabled: false});
+  const response = await h.api.list();
+  h.api.register.mockClear();
+  const gate = deferred<typeof response>();
+  h.api.list.mockReturnValueOnce(gate.promise);
+  h.advance();
+  const refresh = h.service.sync('preferences');
+  await tick();
+  gate.resolve(response);
+  await refresh;
+  await tick();
+  expect(h.env.pushEnabled).toBe(false);
+  expect(h.api.register.mock.calls).toEqual([[{pushEnabled: false}]]);
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  expect((await h.api.list()).registration).toMatchObject({pushEnabled: false});
+});
+
+it('disables push immediately and repairs the account with the current device', async () => {
+  const h = harness();
+  h.env = {...h.env, pushEnabled: true};
+  h.register();
+  h.env = {...h.env, externalUserId: 'braze-B', pushEnabled: false};
+  const lookup = deferred<string>();
+  h.getBrazeDeviceId.mockReturnValueOnce(lookup.promise);
+  await h.service.sync();
+  expect(h.api.register.mock.calls).toEqual([[{pushEnabled: false}]]);
+
+  lookup.resolve(otherDevice);
+  await tick();
+  expect(h.api.register.mock.calls.slice(1)).toEqual([
+    [{externalUserId: 'braze-B', brazeDeviceId: otherDevice}],
+  ]);
+});
+
+it.each([
+  new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 429),
+  new Error('timeout'),
+])(
+  'defers a failed correction (%s) until the next preference sync',
+  async error => {
+    const h = harness();
+    h.register();
+    h.held.set('native:btc', alert());
+    await h.service.sync();
+    await h.api.register({pushEnabled: true});
+    const response = await h.api.list();
+    const gate = deferred<typeof response>();
+    h.api.list.mockReturnValueOnce(gate.promise);
+    h.api.register.mockClear().mockRejectedValueOnce(error);
+    h.env = {...h.env, currency: 'EUR'};
+    h.advance();
+    await h.service.sync('preferences');
+    gate.resolve(response);
+    await tick();
+    expect(h.api.register.mock.calls).toEqual([[{pushEnabled: false}]]);
+    expect(h.api.save).not.toHaveBeenCalled();
+
+    await h.service.sync('preferences');
+    expect(h.api.register).toHaveBeenCalledTimes(2);
+    expect(h.context.registration).toMatchObject({pushEnabled: false});
+    expect(h.api.save).toHaveBeenCalledTimes(1);
+  },
+);

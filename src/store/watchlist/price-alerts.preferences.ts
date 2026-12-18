@@ -11,6 +11,7 @@ import type {
 import {alertCurrency} from './coins';
 
 type Fields = Partial<PriceAlertPreferences>;
+type DeviceSettings = Omit<PriceAlertPreferences, 'priceAlertsEnabled'>;
 type RegistrationApi = Pick<PriceAlertsApi, 'register' | 'list'>;
 
 function changesFor(desired: Fields, previous?: PriceAlertRegistration) {
@@ -25,7 +26,8 @@ function changesFor(desired: Fields, previous?: PriceAlertRegistration) {
 // One writer per signing identity and endpoint. Cached data can establish that
 // a registration exists, but only a verified snapshot can suppress a write.
 export class RegistrationWriter {
-  private tail = Promise.resolve();
+  private tail?: Promise<void>;
+  private repair?: Promise<boolean>;
   private status: 'cached' | 'confirmed' | 'uncertain' = 'cached';
   private enablingPush = false;
   private lookup = 0;
@@ -79,6 +81,49 @@ export class RegistrationWriter {
     return this.snapshot ?? registration;
   }
 
+  // Never hold up a direct opt-out while checking an ambiguous registration.
+  // A newer acknowledgement takes precedence over this read.
+  async readRegistration(
+    api: RegistrationApi,
+    publish: (registration: PriceAlertRegistration) => void,
+    revision = this.version,
+  ) {
+    try {
+      const {registration} = await api.list();
+      if (this.version === revision)
+        publish(this.observe(revision, registration));
+      return this.confirmed;
+    } catch (cause) {
+      // No rule was submitted. Keep registration errors separate from a
+      // potentially successful PUT/DELETE of the rule itself.
+      const {code, status} = priceAlertsError(cause);
+      throw new PriceAlertsError(code, status);
+    }
+  }
+
+  // Multiple responses can reveal the same mismatch. Share one correction
+  // and leave any failure for the next synchronization event.
+  reconcile(
+    desired: DeviceSettings,
+    correct: (
+      current: PriceAlertPreferences,
+    ) => Promise<PriceAlertRegistration | undefined>,
+  ) {
+    if (this.repair) return this.repair;
+    const current = this.confirmed;
+    if (!current?.registered) return false;
+    if (!Object.keys(changesFor(desired, current)).length) return true;
+    // A queued write will check the latest state on completion. Don't queue
+    // a duplicate behind it that could immediately retry a rejected request.
+    if (this.tail) return false;
+    this.repair = correct(current)
+      .then(Boolean, () => false)
+      .finally(() => {
+        this.repair = undefined;
+      });
+    return this.repair;
+  }
+
   // Serialize PUTs, but settle each caller against its own acknowledgement.
   // Neither the device lookup nor a recovery GET holds the writer.
   async write(
@@ -86,7 +131,7 @@ export class RegistrationWriter {
     prepare: () => Fields | undefined,
     publish: (registration: PriceAlertRegistration) => void,
   ) {
-    const operation = this.tail.then(async () => {
+    const operation = (this.tail ?? Promise.resolve()).then(async () => {
       const desired = prepare();
       if (!desired) return;
       const changes = changesFor(desired, this.confirmed);
@@ -107,27 +152,17 @@ export class RegistrationWriter {
       publish(registration);
       return {desired, registration};
     });
-    this.tail = operation.then(
-      () => {},
-      () => {},
-    );
+    const finish = () => {
+      if (this.tail === tail) this.tail = undefined;
+    };
+    const tail = operation.then(finish, finish);
+    this.tail = tail;
     const result = await operation;
     if (!result) return;
-    let registration = result.registration;
-    if (result.recover !== undefined) {
-      // The rule has not been submitted. Keep registration uncertainty separate
-      // from an ambiguous PUT/DELETE of the rule itself.
-      try {
-        const read = await api.list();
-        if (this.version === result.recover) {
-          publish(this.observe(result.recover, read.registration));
-        }
-        registration = this.confirmed;
-      } catch (cause) {
-        const {code, status} = priceAlertsError(cause);
-        throw new PriceAlertsError(code, status);
-      }
-    }
+    const registration =
+      result.recover === undefined
+        ? result.registration
+        : await this.readRegistration(api, publish, result.recover);
     if (
       !registration?.registered ||
       Object.keys(changesFor(result.desired, registration)).length

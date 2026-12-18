@@ -5,6 +5,7 @@ import {
 } from '../../api/price-alerts';
 import type {
   PriceAlert,
+  PriceAlertRegistration,
   PriceAlertThreshold,
   PriceAlertsResponse,
   PriceAlertPreferences,
@@ -207,34 +208,70 @@ export class PriceAlerts {
     }
   }
 
-  private writeRegistration(
+  private publishRegistration(
+    key: string,
+    registration: PriceAlertRegistration,
+  ) {
+    const active = this.deps.environment();
+    if (active.context !== key || !registration.registered) return;
+    // Never show a previous Braze account as the active destination.
+    const {priceAlertsEnabled} = registration;
+    if (registration.externalUserId === active.externalUserId)
+      this.updateContext(key, {registration}, {priceAlertsEnabled});
+    else if (this.deps.read().priceAlertsEnabled !== priceAlertsEnabled)
+      this.deps.write({...this.deps.read(), priceAlertsEnabled});
+  }
+
+  private async writeRegistration(
     key: string,
     prepare: () => Partial<PriceAlertPreferences> | undefined,
   ) {
     const writer = this.writer(key);
-    return writer.write(
+    const registration = await writer.write(
       this.deps.api(),
       () => (this.deps.environment().context === key ? prepare() : undefined),
-      registration => {
-        const active = this.deps.environment();
-        if (active.context !== key || !registration.registered) return;
-        // Never show a previous Braze account as the active destination.
-        if (registration.externalUserId === active.externalUserId)
-          this.updateContext(
-            key,
-            {registration},
-            {priceAlertsEnabled: registration.priceAlertsEnabled},
-          );
-        else if (
-          this.deps.read().priceAlertsEnabled !==
-          registration.priceAlertsEnabled
-        )
-          this.deps.write({
-            ...this.deps.read(),
-            priceAlertsEnabled: registration.priceAlertsEnabled,
-          });
-      },
+      value => this.publishRegistration(key, value),
     );
+    // A successful write or recovery can belong to a previous account.
+    // Settle the original operation independently of any device repair.
+    if (registration) void this.reconcileDevice(key);
+    return registration;
+  }
+
+  private deviceSettings(key: string) {
+    const {context, externalUserId, pushEnabled} = this.deps.environment();
+    if (context !== key || !externalUserId || pushEnabled === undefined) return;
+    const brazeDeviceId = this.writer(key).deviceId;
+    return {
+      externalUserId,
+      pushEnabled,
+      ...(brazeDeviceId !== undefined ? {brazeDeviceId} : {}),
+    };
+  }
+
+  private reconcileDevice(key: string) {
+    const writer = this.writer(key);
+    const device = this.deviceSettings(key);
+    if (!device) return false;
+    return writer.reconcile(device, async current => {
+      const api = this.deps.api();
+      // A direct push opt-out skips the SDK. Check this device before
+      // associating a new account with a previously stored device ID.
+      if (
+        current.externalUserId !== device.externalUserId &&
+        device.brazeDeviceId === undefined
+      )
+        await writer.readDevice(this.deps.getBrazeDeviceId);
+
+      // Re-read the device fields at dispatch. This write publishes its
+      // result without starting another repair or touching the alert toggle.
+      return writer.write(
+        api,
+        () =>
+          writer.confirmed?.registered ? this.deviceSettings(key) : undefined,
+        value => this.publishRegistration(key, value),
+      );
+    });
   }
 
   private async refreshDevice(key: string, request?: AlertRequest) {
@@ -244,29 +281,39 @@ export class PriceAlerts {
     return this.writeRegistration(key, () => {
       if (request && !this.current(request)) return;
       if (!request && !writer.registered) return;
-      const {externalUserId, pushEnabled} = this.deps.environment();
-      if (pushEnabled === undefined) return;
-      if (!externalUserId) throw new PriceAlertsError('MISSING_BRAZE_ID');
+      if (!this.deps.environment().externalUserId)
+        throw new PriceAlertsError('MISSING_BRAZE_ID');
+      const device = this.deviceSettings(key);
+      if (!device || writer.registered) return device;
+      // Only a confirmed absence permits creation defaults, even if another
+      // registration write became uncertain while waiting for the writer.
+      if (writer.confirmed?.registered !== false)
+        throw new PriceAlertsError('NOT_READY');
       return {
-        externalUserId,
-        brazeDeviceId: writer.deviceId,
-        pushEnabled,
-        // Only initial creation or a user toggle may set the alert preference.
-        ...(!writer.registered
-          ? {priceAlertsEnabled: this.deps.read().priceAlertsEnabled}
-          : {}),
+        ...device,
+        priceAlertsEnabled: this.deps.read().priceAlertsEnabled,
       };
     });
   }
 
   private async ensureRegistration(req: AlertRequest) {
+    const writer = this.writer(req.key);
+    if (!writer.registered && !writer.confirmed) {
+      await writer.readRegistration(this.deps.api(), value =>
+        this.publishRegistration(req.key, value),
+      );
+      if (!this.current(req)) {
+        void this.reconcileDevice(req.key);
+        return;
+      }
+    }
     const registration = await this.refreshDevice(req.key, req);
     if (!this.current(req)) return;
     const env = this.deps.environment();
     if (
       !registration?.registered ||
       registration.externalUserId !== env.externalUserId ||
-      registration.brazeDeviceId !== this.writer(req.key).deviceId ||
+      registration.brazeDeviceId !== writer.deviceId ||
       registration.pushEnabled !== env.pushEnabled
     )
       throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED');
@@ -303,15 +350,16 @@ export class PriceAlerts {
     }
     const list = this.loadRules(key);
     if (mode === 'recover') {
-      await list;
+      if (await list) void this.reconcileDevice(key);
       return;
     }
     if (mode === 'preferences' && this.writer(key).canOptOut) {
       // Publish device changes even if a routine read stalls or fails. Only
       // currency PUTs need to wait for the newest confirmed rules.
       if (await this.syncDevice(key))
-        void list.then(loaded => {
-          if (loaded) return this.updateCurrencies(key);
+        void list.then(async loaded => {
+          if (loaded && (await this.reconcileDevice(key)))
+            return this.updateCurrencies(key);
         });
       return;
     }
@@ -364,8 +412,7 @@ export class PriceAlerts {
           active.context === key &&
           result.externalUserId !== active.externalUserId
         ) {
-          // Disabling push must not wait for an unrelated account repair.
-          void this.refreshDevice(key).catch(() => {});
+          // An account repair is independent of the push opt-out.
           return false;
         }
       } else {
