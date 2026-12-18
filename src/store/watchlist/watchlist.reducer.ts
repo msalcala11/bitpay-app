@@ -11,11 +11,11 @@ import {
 } from './coins';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 import type {
-  AlertContextState,
-  MarketVersion,
-  WatchlistCoin,
-  WatchlistState,
-} from './watchlist.models';
+  PriceAlert,
+  PriceAlertRegistration,
+} from '../../api/price-alerts/price-alerts.types';
+import {emptyAlertContext} from './watchlist.models';
+import type {WatchlistCoin, WatchlistState} from './watchlist.models';
 
 const initialCatalog = buildCoinCatalog(SupportedCurrencyOptions, {
   tokenOptionsByAddress: {},
@@ -26,7 +26,6 @@ export const initialWatchlistState: WatchlistState = {
     symbol => initialCatalog.fromSelector({coin: symbol})!,
   ),
   contexts: {},
-  order: 0,
   priceAlertsEnabled: true,
   permissionPromptShown: false,
   permissionAllowed: undefined,
@@ -41,15 +40,8 @@ const validId = (id: unknown): id is string =>
 const hasText = (value: unknown): value is string =>
   typeof value === 'string' && !!value.trim();
 
-const isMarketVersion = (value: unknown): value is MarketVersion =>
-  isRecord(value) &&
-  hasText(value.source) &&
-  typeof value.updatedAt === 'number' &&
-  Number.isSafeInteger(value.updatedAt) &&
-  value.updatedAt > 0;
-
-// Re-key ticker-based rows and each identity's queued work using their stored
-// contracts. This must work before the token catalog or market metadata loads.
+// Restore local membership and the last confirmed rules. Old queued mutations
+// are intentionally discarded. Only a fresh BWS list can authorize new writes.
 export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
   const saved = isRecord(state) ? state : {};
   const fresh = (): WatchlistState => ({
@@ -66,9 +58,7 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
         : initialWatchlistState.permissionPromptShown,
   });
   if (!Array.isArray(saved.items) || !isRecord(saved.contexts)) return fresh();
-  const rows = new Map<string, string>();
   const items: WatchlistCoin[] = [];
-  let changed = false;
   for (const item of saved.items) {
     if (
       !isRecord(item) ||
@@ -77,23 +67,13 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
     )
       return fresh();
     const id = watchlistId(item.selector);
-    changed ||= item.id !== id;
-    rows.set(item.id, id);
-    const {selector, symbol, name, image, marketVersion} = item;
-    const version = isMarketVersion(marketVersion) ? marketVersion : undefined;
-    changed ||= marketVersion !== undefined && !version;
-    const identity = {
-      id,
-      selector,
-      ...(version ? {marketVersion: version} : {}),
-    };
+    const {selector, symbol, name, image} = item;
+    const identity = {id, selector};
     if (hasText(symbol) && hasText(name) && isWatchlistImage(image)) {
       items.push({...identity, name, symbol, image});
       continue;
     }
-    // Restore the display fields together without changing the saved selector
-    // or discarding any queued alert operations.
-    changed = true;
+    // Repair display fields before token lists load.
     const known = initialCatalog.fromSelector(selector);
     if (known) {
       items.push({...known, ...identity});
@@ -110,62 +90,35 @@ export const resetLegacyWatchlistState = (state: unknown): WatchlistState => {
 
   const contexts: WatchlistState['contexts'] = {};
   for (const [key, value] of Object.entries(saved.contexts)) {
+    if (!isRecord(value) || !isRecord(value.alerts)) return fresh();
+    const context = emptyAlertContext();
+    for (const [oldId, entry] of Object.entries(value.alerts)) {
+      if (
+        !validId(oldId) ||
+        !isRecord(entry) ||
+        !isPriceAlertSelector(entry.alert)
+      )
+        return fresh();
+      const alert = entry.alert as PriceAlert;
+      context.alerts[watchlistId(alert)] = {alert};
+    }
+    if (Array.isArray(value.unresolved))
+      context.unresolved = value.unresolved.filter(
+        isPriceAlertSelector,
+      ) as PriceAlert[];
     if (
-      !isRecord(value) ||
-      !isRecord(value.alerts) ||
-      !isRecord(value.intents) ||
-      !isRecord(value.pendingRemovals)
+      isRecord(value.registration) &&
+      typeof value.registration.registered === 'boolean'
     )
-      return fresh();
-    const current = value as unknown as AlertContextState;
-    const ids = new Map(rows);
-    // Unresolved rules can be restored by the next list response. Keep the
-    // user's rows, other rules and queued work if one selector is malformed.
-    const unresolved = Array.isArray(current.unresolved)
-      ? current.unresolved.filter(isPriceAlertSelector)
-      : [];
-    changed ||=
-      !Array.isArray(current.unresolved) ||
-      unresolved.length !== current.unresolved.length;
-    const next: AlertContextState = {
-      ...current,
-      unresolved,
-      alerts: {},
-      intents: {},
-      pendingRemovals: {},
-    };
-    for (const [oldId, entry] of Object.entries(current.alerts)) {
-      if (!validId(oldId) || !isPriceAlertSelector(entry?.alert))
-        return fresh();
-      const id = watchlistId(entry.alert);
-      ids.set(oldId, id);
-      changed ||= oldId !== id;
-      next.alerts[id] = entry;
-    }
-    for (const [keyForRemoval, removal] of Object.entries(
-      current.pendingRemovals,
-    )) {
-      if (!validId(removal?.itemId) || !isPriceAlertSelector(removal.selector))
-        return fresh();
-      const itemId = watchlistId(removal.selector);
-      // The old queue could schedule a duplicate cleanup solely because two
-      // tickers matched. Let the next list restore those alerts instead.
-      if (removal.scope === 'selector' && removal.itemId !== itemId) {
-        changed = true;
-        continue;
-      }
-      if (!ids.has(removal.itemId)) ids.set(removal.itemId, itemId);
-      changed ||= removal.itemId !== itemId;
-      next.pendingRemovals[keyForRemoval] = {...removal, itemId};
-    }
-    for (const [oldId, intent] of Object.entries(current.intents)) {
-      if (!validId(oldId)) return fresh();
-      next.intents[ids.get(oldId) ?? oldId] = intent;
-    }
-    contexts[key] = next;
+      context.registration = value.registration as PriceAlertRegistration;
+    contexts[key] = context;
   }
-  const original = saved as unknown as WatchlistState;
-  return changed ? {...original, items, contexts} : original;
+  return {
+    ...fresh(),
+    items,
+    contexts,
+    ...(saved.defaultOrderSet === true ? {defaultOrderSet: true} : {}),
+  };
 };
 
 export const watchlistPersistTransform = createTransform<

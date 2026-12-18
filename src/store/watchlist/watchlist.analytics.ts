@@ -13,7 +13,7 @@ export const watchlistProperties = (state: WatchlistState, key: string) => {
   }
   const context = state.contexts[key];
   // Restored rules can arrive before their token list. Count each active rule
-  // once, including paused alerts, and exclude pending deletions.
+  // once, including paused alerts, until a deletion is confirmed.
   const active = new Set<string>();
   if (context) {
     if (!Array.isArray(context.unresolved)) return;
@@ -21,7 +21,7 @@ export const watchlistProperties = (state: WatchlistState, key: string) => {
     for (const alert of [...alerts, ...context.unresolved]) {
       if (!isPriceAlertSelector(alert)) return;
       const id = selectorKey(alert);
-      if (!context.pendingRemovals[id]) active.add(id);
+      active.add(id);
     }
   }
   return {

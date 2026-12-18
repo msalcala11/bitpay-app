@@ -3,7 +3,6 @@ import {tokenManager, type TokenData} from '../../managers/TokenManager';
 import {
   cachedAssetMetadata,
   fetchAssetMetadata,
-  getMarketVersion,
   isAssetMetadataConfirmed,
 } from './asset-metadata';
 import {buildCoinCatalog} from './coins';
@@ -20,15 +19,11 @@ const rebuild = (data: TokenData, metadata = catalog.metadata) => {
     data.tokenDataByAddress !== source.tokenDataByAddress;
   if (changed) {
     source = data;
-    catalog = buildCoinCatalog(
-      SupportedCurrencyOptions,
-      data,
-      metadata,
-      items => isAssetMetadataConfirmed(metadata, items),
+    catalog = buildCoinCatalog(SupportedCurrencyOptions, data, metadata, () =>
+      isAssetMetadataConfirmed(metadata),
     );
-    catalog.getMarketVersion = getMarketVersion;
   }
-  // Confirming the same version unblocks reconciliation without rebuilding the search index.
+  // Confirming the same version enables alias selection without rebuilding the search index.
   const confirmed = catalog.isMetadataConfirmed();
   const shouldNotify = changed || (confirmed && !wasConfirmed);
   wasConfirmed = confirmed;

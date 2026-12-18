@@ -8,7 +8,7 @@ import {
   updateWatchlist,
 } from './watchlist.reducer';
 import {emptyAlertContext, type WatchlistState} from './watchlist.models';
-import {PriceAlertQueue} from './price-alerts.queue';
+import {PriceAlerts} from './price-alerts';
 import {buildCoinCatalog, selectorKey} from './coins';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
 
@@ -48,7 +48,7 @@ const malformedStates: Array<[string, unknown]> = [
   ['contexts is a primitive', {...validSavedState, contexts: 'bad'}],
   ['context is null', withContext(null)],
   ['context is an array', withContext([])],
-  ...['alerts', 'intents', 'pendingRemovals'].flatMap(
+  ...['alerts'].flatMap(
     (field): Array<[string, unknown]> => [
       [
         `context missing ${field}`,
@@ -64,14 +64,6 @@ const malformedStates: Array<[string, unknown]> = [
       ],
     ],
   ),
-  [
-    'pending removal is null',
-    withContext({...emptyAlertContext(), pendingRemovals: {btc: null}}),
-  ],
-  [
-    'pending removal itemId is a number',
-    withContext({...emptyAlertContext(), pendingRemovals: {btc: {itemId: 3}}}),
-  ],
   ['whole input is null', null],
   ['whole input is undefined', undefined],
   ['whole input is a string', 'bad'],
@@ -114,7 +106,6 @@ it.each([
         code: 'USD',
       },
     };
-    saved.contexts.identity.intents[btc.id] = {kind: 'save', order: 23};
     const eth = initialWatchlistState.items[1];
     const restored = resetLegacyWatchlistState({
       ...saved,
@@ -122,8 +113,8 @@ it.each([
     });
     expect(restored.items).toEqual([eth, btc]);
     expect(restored.contexts).toEqual(saved.contexts);
-    expect(restored.order).toBe(saved.order);
-    expect(resetLegacyWatchlistState(restored)).toBe(restored);
+    expect(restored).not.toHaveProperty('order');
+    expect(resetLegacyWatchlistState(restored)).toEqual(restored);
   },
 );
 
@@ -140,16 +131,9 @@ it('keeps a listed token with a usable symbol until its catalog metadata loads',
 });
 
 it.each([undefined, 7, '', '  '])(
-  'repairs or skips only rows with invalid symbol %p, preserving pending work',
+  'repairs or skips only rows with invalid symbol %p, preserving confirmed data',
   symbol => {
     const saved = old();
-    const context = saved.contexts.identity;
-    context.pendingRemovals['native:ltc'] = {
-      itemId: 'coin:ltc',
-      selector: {coin: 'ltc'},
-      order: 23,
-    };
-    context.intents['coin:ltc'] = {kind: 'remove', order: 23};
     const token = {chain: 'eth', tokenAddress: '0xunlisted'};
     const eth = initialWatchlistState.items[1];
     const restored = resetLegacyWatchlistState({
@@ -162,7 +146,7 @@ it.each([undefined, 7, '', '  '])(
     });
     expect(restored.items).toEqual([eth, btc]);
     expect(restored.contexts).toEqual(saved.contexts);
-    expect(restored.order).toBe(saved.order);
+    expect(restored).not.toHaveProperty('order');
     expect(restored.priceAlertsEnabled).toBe(false);
   },
 );
@@ -183,7 +167,7 @@ it.each([
     });
     expect(restored.contexts.identity.unresolved).toEqual([]);
     expect(restored.items).toEqual(saved.items);
-    expect(restored.order).toBe(saved.order);
+    expect(restored).not.toHaveProperty('order');
   },
 );
 
@@ -211,7 +195,7 @@ it.each([
   },
 );
 
-it.each(['row', 'alert', 'intent', 'removal'] as const)(
+it.each(['row', 'alert'] as const)(
   'resets saved state when an old-form ID is present in a %s, preserving only the two settings',
   place => {
     const state: WatchlistState = old();
@@ -225,18 +209,6 @@ it.each(['row', 'alert', 'intent', 'removal'] as const)(
           code: 'USD',
         },
       };
-    if (place === 'intent')
-      state.contexts.identity.intents['listed:old'] = {
-        kind: 'remove',
-        order: 2,
-      };
-    if (place === 'removal')
-      state.contexts.identity.pendingRemovals['native:btc'] = {
-        itemId: 'listed:old',
-        selector: {coin: 'btc'},
-        order: 3,
-        scope: 'coin',
-      };
     const snapshot = JSON.parse(JSON.stringify(state));
     const restored = resetLegacyWatchlistState(state);
     expect(restored).toEqual({
@@ -249,16 +221,26 @@ it.each(['row', 'alert', 'intent', 'removal'] as const)(
   },
 );
 
-it('leaves current ticker state untouched, including ignored legacy assets fields', () => {
-  const state = old();
-  Object.assign(state.items[0], {
-    assets: [{chain: 'btc', currencyAbbreviation: 'btc'}],
+it('does not restore queued operations, stale market versions or in-flight requests', () => {
+  const saved = old();
+  const next = resetLegacyWatchlistState({
+    ...saved,
+    request: {status: 'saving'},
+    items: [{...btc, marketVersion: {source: 'old', updatedAt: 20}}],
+    contexts: {
+      identity: {
+        ...emptyAlertContext(),
+        intents: {},
+        pendingRemovals: {bad: null},
+      },
+    },
   });
-  state.contexts.identity.intents['coin:btc'] = {kind: 'save', order: 1};
-  expect(resetLegacyWatchlistState(state)).toBe(state);
+  expect(next.items).toEqual([btc]);
+  expect(next.request).toBeUndefined();
+  expect(next.contexts.identity).toEqual(emptyAlertContext());
 });
 
-it('rehydrates before requests, then restores backend-held alerts and registration under the same signing identity after the accepted loss of an unsent removal', async () => {
+it('rehydrates before requests, then restores backend-held alerts and registration under the same signing identity without replaying legacy requests', async () => {
   const selector = {chain: 'eth', tokenAddress: '0xrestored'};
   const alert = {
     ...selector,
@@ -270,12 +252,6 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
     ...old(),
     priceAlertsEnabled: true,
     items: [{...btc, id: 'listed:old'}],
-  };
-  saved.contexts.identity.pendingRemovals[selectorKey(selector)] = {
-    itemId: 'listed:old',
-    selector,
-    order: 17,
-    scope: 'coin',
   };
   const identity = {
     pub: 'same-signing-public-key',
@@ -332,7 +308,7 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
       },
     },
   });
-  const queue = new PriceAlertQueue({
+  const service = new PriceAlerts({
     getBrazeDeviceId: async () => registration.brazeDeviceId,
     read: () => store.getState().WATCHLIST,
     write: state => {
@@ -347,7 +323,7 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
     }),
     api: () => api,
   });
-  await queue.sync();
+  await service.sync();
   const current = store.getState().WATCHLIST;
   expect(api.list).toHaveBeenCalledTimes(1);
   expect(api.remove).not.toHaveBeenCalled();
@@ -366,7 +342,7 @@ it('rehydrates before requests, then restores backend-held alerts and registrati
   await persistor!.flush();
 });
 
-it('upgrades ticker IDs without losing order, distinct contracts, alerts or offline work', () => {
+it('upgrades ticker IDs without losing order, distinct contracts or confirmed alerts', () => {
   const a = {chain: 'eth', tokenAddress: '0xAbC'};
   const b = {chain: 'sol', tokenAddress: 'MintAbC'};
   const pending = {chain: 'matic', tokenAddress: '0xAaA'};
@@ -391,7 +367,7 @@ it('upgrades ticker IDs without losing order, distinct contracts, alerts or offl
     },
     intents: {[item.id]: {kind: 'save' as const, order: 6}},
   });
-  const state: WatchlistState = {
+  const state = {
     ...old(),
     items: [item, btc],
     defaultOrderSet: true,
@@ -413,7 +389,7 @@ it('upgrades ticker IDs without losing order, distinct contracts, alerts or offl
   const restored = resetLegacyWatchlistState(state);
   expect(restored.items.map(i => i.id)).toEqual([selectorKey(a), btc.id]);
   expect(restored.items[0].selector).toEqual(a);
-  expect(restored.order).toBe(24);
+  expect(restored).not.toHaveProperty('order');
   expect(restored.defaultOrderSet).toBe(true);
   for (const [key, selector] of [
     ['first', a],
@@ -424,30 +400,9 @@ it('upgrades ticker IDs without losing order, distinct contracts, alerts or offl
     expect(current.alerts[selectorKey(selector)].alert).toEqual(
       state.contexts[key].alerts[item.id].alert,
     );
-    expect(current.intents[selectorKey(selector)]).toEqual({
-      kind: 'save',
-      order: 6,
-    });
+    expect(current).not.toHaveProperty('intents');
   }
-  expect(
-    restored.contexts.first.pendingRemovals[selectorKey(pending)],
-  ).toMatchObject({itemId: selectorKey(pending), selector: pending});
+  expect(restored.contexts.first).not.toHaveProperty('pendingRemovals');
   expect(state.items[0].id).toBe('coin:uni');
-  expect(resetLegacyWatchlistState(restored)).toBe(restored);
-});
-
-it('does not replay a legacy ticker-based duplicate cleanup against an unrelated contract', () => {
-  const state = old();
-  const selector = {chain: 'eth', tokenAddress: '0xabc'};
-  const key = selectorKey(selector);
-  state.contexts.identity.pendingRemovals[key] = {
-    selector,
-    itemId: 'coin:uni',
-    order: 4,
-    scope: 'selector',
-  };
-  expect(
-    resetLegacyWatchlistState(state).contexts.identity.pendingRemovals,
-  ).toEqual({});
-  expect(state.contexts.identity.pendingRemovals[key]).toBeDefined();
+  expect(resetLegacyWatchlistState(restored)).toEqual(restored);
 });

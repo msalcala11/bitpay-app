@@ -1,0 +1,522 @@
+import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
+import {PriceAlerts, AlertEnvironment} from './price-alerts';
+import {PriceAlertsError} from '../../api/price-alerts';
+import {selectorKey, DEFAULT_WATCHLIST, buildCoinCatalog} from './coins';
+import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
+import type {
+  PriceAlert,
+  PriceAlertRegistration,
+  PriceAlertSelector,
+  PriceAlertThreshold,
+} from '../../api/price-alerts/price-alerts.types';
+import type {WatchlistState} from './watchlist.models';
+
+// Exercise every capacity check with a non-default limit.
+jest.mock('../../constants/watchlist', () => ({WATCHLIST_MAX_ASSETS: 12}));
+
+const usdCoinMarket = {
+  marketId: 'usd-coin',
+  marketCapUsd: 1,
+  isStableCoin: true,
+};
+const catalog = buildCoinCatalog(
+  SupportedCurrencyOptions,
+  {
+    tokenOptionsByAddress: {},
+    tokenDataByAddress: {},
+  },
+  {
+    'token:eth:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': usdCoinMarket,
+    'token:matic:0x3c499c542cef5e3811e1192ce70d8cc03d5c3359': usdCoinMarket,
+  },
+);
+const btc = catalog.fromSelector({coin: 'btc'})!;
+const usdc = catalog.fromSelector({coin: 'usdc'})!;
+const device = 'da85e543-cfc3-4abe-a118-06c389bcca37';
+const otherDevice = '3473d5ee-b69f-45c8-905c-b33397b3958e';
+const tick = async () => {
+  for (let n = 0; n < 20; n++) {
+    await Promise.resolve();
+  }
+};
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return {promise, resolve, reject};
+};
+const alert = (
+  selector: PriceAlertSelector = {coin: 'btc'},
+  thresholdPct: PriceAlertThreshold = 10,
+  code = 'USD',
+): PriceAlert => ({
+  ...selector,
+  assetKey: selectorKey(selector),
+  thresholdPct,
+  code,
+});
+
+const harness = () => {
+  let state: WatchlistState = {
+    items: DEFAULT_WATCHLIST.map(
+      symbol => catalog.fromSelector({coin: symbol})!,
+    ),
+    contexts: {},
+    priceAlertsEnabled: true,
+    permissionPromptShown: false,
+    permissionAllowed: true,
+  };
+  let env: AlertEnvironment = {
+    context: 'public-key-A|url-A',
+    externalUserId: 'braze-A',
+    pushEnabled: false,
+    currency: 'USD',
+  };
+  let coins = catalog;
+  let registration: PriceAlertRegistration = {registered: false};
+  const held = new Map<string, PriceAlert>();
+  const calls: string[] = [];
+  const api = {
+    list: jest.fn(async () => {
+      calls.push('list');
+      return {registration, alerts: [...held.values()]};
+    }),
+    register: jest.fn(async values => {
+      calls.push('register');
+      registration = {...registration, ...values, registered: true};
+      return registration;
+    }),
+    save: jest.fn(async (selector, thresholdPct, code) => {
+      calls.push('save:' + selectorKey(selector));
+      const saved = alert(selector, thresholdPct, code);
+      held.set(selectorKey(selector), saved);
+      return saved;
+    }),
+    remove: jest.fn(async selector => {
+      calls.push('remove:' + selectorKey(selector));
+      held.delete(selectorKey(selector));
+      return {disabled: true as const};
+    }),
+  };
+  const getBrazeDeviceId = jest.fn(async (): Promise<string | null> => device);
+  const service = new PriceAlerts({
+    getBrazeDeviceId,
+    read: () => state,
+    write: value => {
+      state = value;
+    },
+    environment: () => env,
+    api: () => api,
+    catalog: () => coins,
+  });
+  return {
+    service,
+    getBrazeDeviceId,
+    api,
+    held,
+    calls,
+    get state() {
+      return state;
+    },
+    set state(value) {
+      state = value;
+    },
+    get env() {
+      return env;
+    },
+    set env(value) {
+      env = value;
+    },
+    get context() {
+      return state.contexts[env.context!];
+    },
+    advance: () => {
+      jest.advanceTimersByTime(60001);
+    },
+    setCatalog: (value: typeof catalog) => {
+      coins = value;
+    },
+    register: () => {
+      registration = {
+        registered: true,
+        externalUserId: env.externalUserId!,
+        brazeDeviceId: device,
+        priceAlertsEnabled: state.priceAlertsEnabled,
+        pushEnabled: env.pushEnabled ?? false,
+      };
+    },
+  };
+};
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => jest.useRealTimers());
+const polygonUsdc = {
+  chain: 'matic',
+  tokenAddress: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359',
+};
+const pol = catalog.fromSelector(polygonUsdc)!;
+const ready = async () => {
+  const h = harness();
+  await h.service.sync();
+  return h;
+};
+it('uses defaults, adds at the bottom, refuses over-limit adds and reorders with one-based analytics', async () => {
+  const h = await ready();
+  expect(h.state.items.map(item => item.symbol.toLowerCase())).toEqual(
+    DEFAULT_WATCHLIST,
+  );
+  h.service.add(usdc);
+  expect(h.state.items.at(-1)?.id).toBe(usdc.id);
+  expect(h.service.reorder(usdc.id, 0)).toEqual({
+    coin: 'usdc',
+    from_position: 9,
+    to_position: 1,
+    moved_into_top_5: true,
+  });
+  h.state = {
+    ...h.state,
+    items: Array.from({length: WATCHLIST_MAX_ASSETS + 1}, (_, i) => ({
+      ...btc,
+      id: `coin:unknown-${i}`,
+      selector: {coin: `unknown-${i}`},
+    })),
+  };
+  expect(() => h.service.add(usdc)).toThrow(PriceAlertsError);
+});
+
+it('blocks new rows and alerts at the configured limit but allows alerts on watched coins', async () => {
+  const h = await ready();
+  h.state = {
+    ...h.state,
+    items: [
+      ...h.state.items,
+      ...Array.from(
+        {length: WATCHLIST_MAX_ASSETS - h.state.items.length},
+        (_, i) => ({
+          ...btc,
+          id: 'coin:extra' + i,
+          selector: {coin: 'extra' + i},
+        }),
+      ),
+    ],
+  };
+  expect(() => h.service.add(usdc)).toThrow(PriceAlertsError);
+  await expect(h.service.save(usdc, 10)).rejects.toMatchObject({
+    code: 'WATCHLIST_FULL',
+  });
+  expect(h.api.register).not.toHaveBeenCalled();
+  expect(h.api.save).not.toHaveBeenCalled();
+  await h.service.save(btc, 10);
+  await h.service.save(btc, 15);
+  expect(h.state.items).toHaveLength(WATCHLIST_MAX_ASSETS);
+  expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(15);
+  await h.service.remove(h.state.items.at(-1)!);
+  expect(h.service.add(usdc)).toBe(true);
+});
+
+it('loads once per identity, without automatically registering a new user', async () => {
+  const h = harness();
+  h.env = {...h.env, context: undefined};
+  await h.service.sync();
+  expect(h.calls).toEqual([]);
+  h.env = {...h.env, context: 'A'};
+  await h.service.sync();
+  await h.service.sync();
+  expect(h.calls).toEqual(['list']);
+  h.advance();
+  await h.service.sync();
+  expect(h.calls).toEqual(['list', 'list']);
+});
+
+it('never queues a draft behind the initial list or overwrites the returned threshold', async () => {
+  const h = harness();
+  const gate = deferred<Awaited<ReturnType<typeof h.api.list>>>();
+  h.api.list.mockReturnValueOnce(gate.promise);
+  const load = h.service.sync();
+  await expect(h.service.save(btc, 10)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  expect(h.state.request?.status).toBe('loading');
+  gate.resolve({
+    registration: {registered: false},
+    alerts: [alert(btc.selector, 20)],
+  });
+  await load;
+  expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(20);
+  expect(h.api.save).not.toHaveBeenCalled();
+});
+
+it('commits a new row and threshold only after the signed save succeeds', async () => {
+  const h = await ready();
+  const gate = deferred<PriceAlert>();
+  h.api.save.mockReturnValueOnce(gate.promise);
+  const saving = h.service.save(usdc, 0.1);
+  await tick();
+  expect(h.api.register).toHaveBeenCalledWith({
+    externalUserId: 'braze-A',
+    brazeDeviceId: device,
+    pushEnabled: false,
+    priceAlertsEnabled: true,
+  });
+  expect(h.api.save).toHaveBeenCalledWith(usdc.selector, 0.1, 'USD');
+  expect(h.state.items).not.toContainEqual(usdc);
+  expect(h.state.request?.status).toBe('saving');
+  await expect(h.service.save(usdc, 20)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  h.advance();
+  await h.service.sync();
+  expect(h.api.list).toHaveBeenCalledTimes(1);
+  gate.resolve(alert(usdc.selector, 0.1));
+  await saving;
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+  expect(h.state.items.at(-1)).toMatchObject({id: usdc.id});
+  expect(h.context.alerts[usdc.id].alert.thresholdPct).toBe(0.1);
+  expect(h.state.request?.status).toBe('ready');
+});
+
+it('keeps confirmed edits on a rejected PUT and reuses registration', async () => {
+  const h = await ready();
+  await h.service.save(btc, 15);
+  h.api.save.mockRejectedValueOnce(
+    new PriceAlertsError('PRICE_ALERTS_LIMIT', 400),
+  );
+  await expect(h.service.save(btc, 20)).rejects.toThrow();
+  expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(15);
+  expect(h.state.request?.status).toBe('ready');
+  await h.service.save(btc, 5);
+  expect(h.api.register).toHaveBeenCalledTimes(1);
+  expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(5);
+});
+
+it('removing an alerted asset waits for DELETE and does not replay a rejected removal', async () => {
+  const h = await ready();
+  await h.service.save(btc, 20);
+  const gate = deferred<{disabled: true}>();
+  h.api.remove.mockReturnValueOnce(gate.promise);
+  const pending = h.service.remove(btc);
+  expect(h.state.request?.status).toBe('deleting');
+  expect(h.state.items).toContainEqual(btc);
+  expect(h.context.alerts[btc.id]).toBeDefined();
+  await expect(h.service.remove(btc)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  await expect(h.service.save(btc, 10)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  gate.reject(new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 400));
+  await expect(pending).rejects.toThrow();
+  expect(h.state.items).toContainEqual(btc);
+  expect(h.context.alerts[btc.id]).toBeDefined();
+  h.advance();
+  await h.service.sync();
+  expect(h.api.remove).toHaveBeenCalledTimes(1);
+  await h.service.remove(btc);
+  expect(h.api.remove).toHaveBeenCalledTimes(2);
+  expect(h.state.items).not.toContainEqual(btc);
+  expect(h.context.alerts[btc.id]).toBeUndefined();
+});
+
+it('allows offline changes to known unalerted assets but preserves alert rows and never schedules a deletion', async () => {
+  const h = await ready();
+  await h.service.save(btc, 20);
+  h.advance();
+  h.api.list.mockRejectedValueOnce(new Error('offline'));
+  await h.service.sync();
+  expect(h.state.request?.status).toBe('error');
+  h.service.add(usdc);
+  await h.service.remove(usdc);
+  expect(h.state.items).not.toContainEqual(usdc);
+  await expect(h.service.remove(btc)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  expect(h.state.items).toContainEqual(btc);
+  await h.service.sync();
+  expect(h.api.remove).not.toHaveBeenCalled();
+});
+
+it('does not treat a failed initial read as evidence that an asset has no alert', async () => {
+  const h = harness();
+  h.api.list.mockRejectedValueOnce(new Error('offline'));
+  await h.service.sync();
+  await expect(h.service.remove(btc)).rejects.toMatchObject({
+    code: 'NOT_READY',
+  });
+  expect(h.state.items).toContainEqual(btc);
+});
+
+it('can turn an alert off while leaving the watched contract intact', async () => {
+  const h = await ready();
+  await h.service.save(usdc, 10);
+  await h.service.turnOff(usdc);
+  expect(h.api.remove.mock.calls[0][0]).toMatchObject(usdc.selector);
+  expect(h.context.alerts[usdc.id]).toBeUndefined();
+  expect(h.state.items.some(item => item.id === usdc.id)).toBe(true);
+});
+
+it('refreshes a timed-out PUT before any retry and never automatically resubmits it', async () => {
+  const h = await ready();
+  h.api.save.mockImplementationOnce(async selector => {
+    h.held.set(selectorKey(selector), alert(selector, 15));
+    throw new Error('timeout');
+  });
+  await expect(h.service.save(btc, 15)).rejects.toThrow();
+  await tick();
+  expect(h.api.list).toHaveBeenCalledTimes(2);
+  expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(15);
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+});
+
+it('keeps an ambiguous failed delete visible through an outage and never retries it automatically', async () => {
+  const h = await ready();
+  await h.service.save(btc, 20);
+  h.api.remove.mockRejectedValueOnce(new Error('timeout'));
+  h.api.list.mockRejectedValueOnce(new Error('offline'));
+  await expect(h.service.remove(btc)).rejects.toThrow();
+  await tick();
+  expect(h.state.items).toContainEqual(btc);
+  expect(h.context.alerts[btc.id]).toBeDefined();
+  expect(h.state.request?.uncertain).toBe(true);
+  await h.service.sync();
+  expect(h.api.remove).toHaveBeenCalledTimes(1);
+});
+
+it('ignores a stale read after switching identities and back', async () => {
+  const h = harness();
+  const first = deferred<Awaited<ReturnType<typeof h.api.list>>>();
+  h.api.list.mockReturnValueOnce(first.promise);
+  const start = h.service.sync();
+  const initial = h.env;
+  h.env = {...initial, context: 'B'};
+  h.held.set('native:btc', alert(btc.selector, 10));
+  await h.service.sync();
+  h.env = initial;
+  h.held.set('native:btc', alert(btc.selector, 15));
+  await h.service.sync();
+  first.resolve({
+    registration: {registered: false},
+    alerts: [alert(btc.selector, 20)],
+  });
+  await start;
+  expect(h.context.alerts[btc.id].alert.thresholdPct).toBe(15);
+  expect(h.state.contexts.B.alerts[btc.id].alert.thresholdPct).toBe(10);
+});
+
+it('drops delayed device lookups when the account changes', async () => {
+  const h = await ready();
+  const wait = deferred<string>();
+  h.getBrazeDeviceId.mockReturnValueOnce(wait.promise);
+  const first = h.service.save(btc, 10);
+  h.env = {...h.env, externalUserId: 'B'};
+  await h.service.sync();
+  wait.resolve(device);
+  await first;
+  expect(h.api.register).not.toHaveBeenCalled();
+  expect(h.api.save).not.toHaveBeenCalled();
+});
+
+it('a late PUT cannot modify the current identity', async () => {
+  const h = await ready();
+  const wait = deferred<PriceAlert>();
+  h.api.save.mockReturnValueOnce(wait.promise);
+  const first = h.service.save(usdc, 10);
+  await tick();
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+  h.env = {...h.env, context: 'B'};
+  await h.service.sync();
+  wait.resolve(alert(usdc.selector));
+  await first;
+  expect(h.state.items.some(item => item.id === usdc.id)).toBe(false);
+  expect(h.context.alerts).toEqual({});
+});
+
+it('does not carry over explicit service disablement across identities', async () => {
+  const h = harness();
+  h.api.list.mockRejectedValueOnce(
+    new PriceAlertsError('PRICE_ALERTS_DISABLED', 404),
+  );
+  await h.service.sync();
+  expect(h.state.request?.status).toBe('disabled');
+  h.env = {...h.env, context: 'B'};
+  await h.service.sync();
+  expect(h.state.request?.status).toBe('ready');
+});
+
+it('updates device and preference fields only when needed, including an explicit null device', async () => {
+  const h = await ready();
+  await h.service.save(btc, 5);
+  h.getBrazeDeviceId.mockResolvedValueOnce(otherDevice);
+  await h.service.preferencesChanged();
+  expect(h.api.register).toHaveBeenLastCalledWith({brazeDeviceId: otherDevice});
+  h.getBrazeDeviceId.mockResolvedValueOnce(null);
+  await h.service.preferencesChanged();
+  expect(h.api.register).toHaveBeenLastCalledWith({brazeDeviceId: null});
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+});
+
+it('does not commit a price alert preference when registration fails', async () => {
+  const h = await ready();
+  await h.service.save(btc, 20);
+  h.api.register.mockRejectedValueOnce(
+    new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 400),
+  );
+  await expect(h.service.setEnabled(false)).rejects.toThrow();
+  expect(h.state.priceAlertsEnabled).toBe(true);
+  await h.service.setEnabled(false);
+  expect(h.api.register).toHaveBeenLastCalledWith({priceAlertsEnabled: false});
+  expect(h.state.priceAlertsEnabled).toBe(false);
+});
+it('updates currencies on exact contracts only, using the last server threshold', async () => {
+  const h = await ready();
+  await h.service.save(pol, 15);
+  h.env = {...h.env, currency: 'EUR'};
+  await h.service.preferencesChanged();
+  expect(h.api.save).toHaveBeenLastCalledWith(
+    expect.objectContaining(polygonUsdc),
+    15,
+    'EUR',
+  );
+  expect(h.context.alerts[pol.id].alert.code).toBe('EUR');
+});
+it('resolves server rules when token lists arrive without performing any alert writes', async () => {
+  const h = harness();
+  const token = {chain: 'sol', tokenAddress: 'MintAbC'};
+  h.held.set(selectorKey(token), alert(token));
+  await h.service.sync();
+  expect(h.context.unresolved).toHaveLength(1);
+  h.setCatalog(
+    buildCoinCatalog(SupportedCurrencyOptions, {
+      tokenDataByAddress: {},
+      tokenOptionsByAddress: {
+        MintAbC_sol: {
+          address: 'MintAbC',
+          symbol: 'SOLX',
+          name: 'Example',
+          decimals: 6,
+        },
+      },
+    }),
+  );
+  h.service.catalogChanged();
+  expect(h.context.unresolved).toHaveLength(0);
+  expect(h.state.items.at(-1)?.selector).toEqual(token);
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.api.remove).not.toHaveBeenCalled();
+});
+it('keeps separately alerted market members accessible and deletes only the chosen exact rule', async () => {
+  const h = harness();
+  h.register();
+  h.held.set(selectorKey(usdc.selector), alert(usdc.selector, 20));
+  h.held.set(selectorKey(polygonUsdc), alert(polygonUsdc, 5));
+  await h.service.sync();
+  await h.service.remove(pol);
+  expect(h.api.remove).toHaveBeenCalledTimes(1);
+  expect(h.api.remove.mock.calls[0][0]).toMatchObject(polygonUsdc);
+  expect(h.context.alerts[usdc.id].alert.thresholdPct).toBe(20);
+  expect(h.state.items.some(i => i.id === usdc.id)).toBe(true);
+});

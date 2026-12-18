@@ -2,7 +2,7 @@ import React from 'react';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import PriceAlertSheet from './PriceAlertSheet';
 import {buildCoinCatalog} from '../../store/watchlist/coins';
-import {PriceAlertQueue} from '../../store/watchlist/price-alerts.queue';
+import {PriceAlerts} from '../../store/watchlist/price-alerts';
 import {closePriceAlert, saveAlertFromUi} from './watchlistUi.effects';
 import haptic from '../../components/haptic-feedback/haptic';
 
@@ -203,6 +203,7 @@ it('replaces the draft threshold with the existing alert when a market is confir
   mockState.WATCHLIST = {
     ...mockState.WATCHLIST,
     items: [eth],
+    activeContext: 'active',
     contexts: {active: mockState.context},
     alertSheet: {
       ...mockState.WATCHLIST.alertSheet,
@@ -210,7 +211,7 @@ it('replaces the draft threshold with the existing alert when a market is confir
       afterAdd: false,
     },
   };
-  const queue = new PriceAlertQueue({
+  const service = new PriceAlerts({
     catalog: () => catalog,
     read: () => mockState.WATCHLIST,
     write: value => {
@@ -233,7 +234,7 @@ it('replaces the draft threshold with the existing alert when a market is confir
   );
   fireEvent.press(view.getByText('5%'));
   confirmed = true;
-  queue.catalogChanged();
+  service.catalogChanged();
   view.rerender(<PriceAlertSheet />);
   expect(view.getByText('Edit Price Alert')).toBeTruthy();
   expect(view.getByLabelText('20%').props.accessibilityState.checked).toBe(
@@ -242,7 +243,7 @@ it('replaces the draft threshold with the existing alert when a market is confir
   expect(view.getByText('Turn Off Price Alert')).toBeTruthy();
   expect(saveAlertFromUi).not.toHaveBeenCalled();
   fireEvent.press(view.getByText('15%'));
-  queue.catalogChanged();
+  service.catalogChanged();
   view.rerender(<PriceAlertSheet />);
   expect(view.getByLabelText('15%').props.accessibilityState.checked).toBe(
     true,

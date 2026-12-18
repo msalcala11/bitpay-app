@@ -5,56 +5,49 @@ import {BASE_PRICE_ALERTS_URL} from '../../constants/config';
 import {BrazeWrapper} from '../../lib/Braze';
 import type {PriceAlertThreshold} from '../../api/price-alerts/price-alerts.types';
 import {getCoinCatalog} from './coin-registry';
-import {PriceAlertQueue} from './price-alerts.queue';
+import {PriceAlerts} from './price-alerts';
 import {needsDefaultOrder, updateWatchlist} from './watchlist.reducer';
 import {fetchAssetMetadata, orderByMarketCap} from './asset-metadata';
 import {selectorKey} from './coins';
 import type {WatchlistCoin} from './watchlist.models';
 
-const queues = new WeakMap<object, PriceAlertQueue>();
 export const priceAlertsContextKey = (
   pub: string | Uint8Array,
   baseUrl = BASE_PRICE_ALERTS_URL,
 ) => JSON.stringify([identityHex(pub), baseUrl.replace(/\/+$/, '')]);
 
-export const queueFor = (dispatch: AppDispatch, getState: () => RootState) => {
-  let queue = queues.get(dispatch);
-  if (!queue) {
-    queue = new PriceAlertQueue({
-      read: () => getState().WATCHLIST,
-      write: state => {
-        dispatch(updateWatchlist(state));
-      },
-      catalog: getCoinCatalog,
-      getBrazeDeviceId: () => BrazeWrapper.getDeviceId(),
-      api: () => {
-        const {APP} = getState();
-        return new PriceAlertsApi(
-          BASE_PRICE_ALERTS_URL,
-          APP.identity[APP.network],
-        );
-      },
-      environment: () => {
-        const {APP, WATCHLIST} = getState();
-        const identity = APP.identity[APP.network];
-        return {
-          context:
-            APP.appWasInit && identity?.pub && identity?.priv
-              ? priceAlertsContextKey(identity.pub)
-              : undefined,
-          externalUserId: APP.brazeEid,
-          pushEnabled:
-            WATCHLIST.permissionAllowed === undefined
-              ? undefined
-              : APP.notificationsAccepted && WATCHLIST.permissionAllowed,
-          currency: APP.defaultAltCurrency.isoCode,
-        };
-      },
-    });
-    queues.set(dispatch, queue);
-  }
-  return queue;
-};
+export const alertsFor = (dispatch: AppDispatch, getState: () => RootState) =>
+  new PriceAlerts({
+    read: () => getState().WATCHLIST,
+    write: state => {
+      dispatch(updateWatchlist(state));
+    },
+    catalog: getCoinCatalog,
+    getBrazeDeviceId: () => BrazeWrapper.getDeviceId(),
+    api: () => {
+      const {APP} = getState();
+      return new PriceAlertsApi(
+        BASE_PRICE_ALERTS_URL,
+        APP.identity[APP.network],
+      );
+    },
+    environment: () => {
+      const {APP, WATCHLIST} = getState();
+      const identity = APP.identity[APP.network];
+      return {
+        context:
+          APP.appWasInit && identity?.pub && identity?.priv
+            ? priceAlertsContextKey(identity.pub)
+            : undefined,
+        externalUserId: APP.brazeEid,
+        pushEnabled:
+          WATCHLIST.permissionAllowed === undefined
+            ? undefined
+            : APP.notificationsAccepted && WATCHLIST.permissionAllowed,
+        currency: APP.defaultAltCurrency.isoCode,
+      };
+    },
+  });
 
 export const seedDefaultWatchlist =
   (): Effect<Promise<void>> => async (dispatch, getState) => {
@@ -81,39 +74,39 @@ export const seedDefaultWatchlist =
 
 export const syncPriceAlerts =
   (): Effect<Promise<void>> => (dispatch, getState) =>
-    queueFor(dispatch, getState).sync();
+    alertsFor(dispatch, getState).sync();
 export const refreshAlertPreferences = (): Effect => (dispatch, getState) => {
-  void queueFor(dispatch, getState).preferencesChanged();
+  void alertsFor(dispatch, getState).sync('preferences');
 };
 export const reconcileWatchlistCatalog = (): Effect => (dispatch, getState) =>
-  queueFor(dispatch, getState).catalogChanged();
+  alertsFor(dispatch, getState).catalogChanged();
 export const addWatchlistCoin =
   (coin: WatchlistCoin): Effect<boolean> =>
   (dispatch, getState) =>
-    queueFor(dispatch, getState).add(coin);
+    alertsFor(dispatch, getState).add(coin);
 export const removeWatchlistCoin =
-  (coin: WatchlistCoin): Effect<ReturnType<PriceAlertQueue['remove']>> =>
+  (coin: WatchlistCoin): Effect<ReturnType<PriceAlerts['remove']>> =>
   (dispatch, getState) =>
-    queueFor(dispatch, getState).remove(coin);
+    alertsFor(dispatch, getState).remove(coin);
 export const reorderWatchlist =
-  (id: string, to: number): Effect<ReturnType<PriceAlertQueue['reorder']>> =>
+  (id: string, to: number): Effect<ReturnType<PriceAlerts['reorder']>> =>
   (dispatch, getState) =>
-    queueFor(dispatch, getState).reorder(id, to);
+    alertsFor(dispatch, getState).reorder(id, to);
 export const savePriceAlert =
   (
     coin: WatchlistCoin,
     threshold: PriceAlertThreshold,
-  ): Effect<ReturnType<PriceAlertQueue['save']>> =>
+  ): Effect<ReturnType<PriceAlerts['save']>> =>
   (dispatch, getState) =>
-    queueFor(dispatch, getState).save(coin, threshold);
+    alertsFor(dispatch, getState).save(coin, threshold);
 export const turnOffPriceAlert =
-  (coin: WatchlistCoin): Effect<ReturnType<PriceAlertQueue['turnOff']>> =>
+  (coin: WatchlistCoin): Effect<ReturnType<PriceAlerts['turnOff']>> =>
   (dispatch, getState) =>
-    queueFor(dispatch, getState).turnOff(coin);
+    alertsFor(dispatch, getState).turnOff(coin);
 export const setPriceAlertsEnabled =
   (enabled: boolean): Effect<Promise<void>> =>
   (dispatch, getState) =>
-    queueFor(dispatch, getState).setEnabled(enabled);
+    alertsFor(dispatch, getState).setEnabled(enabled);
 export const setAlertPermission =
   (allowed: boolean): Effect =>
   (dispatch, getState) => {
@@ -122,7 +115,6 @@ export const setAlertPermission =
         updateWatchlist({...getState().WATCHLIST, permissionAllowed: allowed}),
       );
     }
-    queueFor(dispatch, getState).permissionChanged();
   };
 export const markAlertPermissionPromptShown =
   (): Effect => (dispatch, getState) =>

@@ -6,7 +6,7 @@ import SelectCrypto from './SelectCrypto';
 import {getCoinCatalog} from '../../store/watchlist/coin-registry';
 import {tokenManager} from '../../managers/TokenManager';
 import {fetchAssetMetadata} from '../../store/watchlist/asset-metadata';
-import {PriceAlertQueue} from '../../store/watchlist/price-alerts.queue';
+import {PriceAlerts} from '../../store/watchlist/price-alerts';
 import type {WatchlistState} from '../../store/watchlist/watchlist.models';
 import {addCoinFromUi, openPriceAlert} from './watchlistUi.effects';
 
@@ -220,7 +220,6 @@ it.each(['', 'test'])(
     let state: WatchlistState = {
       items: mockItems,
       contexts: {},
-      order: 0,
       priceAlertsEnabled: true,
       permissionPromptShown: false,
       permissionAllowed: false,
@@ -229,7 +228,7 @@ it.each(['', 'test'])(
       registration: {registered: false as const},
       alerts: [],
     }));
-    const queue = new PriceAlertQueue({
+    const service = new PriceAlerts({
       read: () => state,
       write: value => {
         state = value;
@@ -257,7 +256,7 @@ it.each(['', 'test'])(
     expect(secondPage).toHaveLength(200);
     scroll.mockClear();
     await act(async () => {
-      await queue.sync();
+      await service.sync();
     });
     expect(listAlerts).toHaveBeenCalledTimes(1);
     expect(mockItems).toEqual(original);

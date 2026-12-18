@@ -484,6 +484,7 @@ const reducerPersistBlackLists: Record<keyof typeof reducers, string[]> = {
   SHOP_CATALOG: [],
   WATCHLIST: [
     'activeContext',
+    'request',
     'permissionAllowed',
     'alertSheet',
     'lastAdded',

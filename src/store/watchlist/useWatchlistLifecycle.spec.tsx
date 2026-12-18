@@ -112,7 +112,6 @@ beforeEach(() => {
       contexts: {
         [key]: {
           ...emptyAlertContext(),
-          attemptedSave: true,
           registration: {...mockAcknowledged},
         },
       },
@@ -278,25 +277,25 @@ describe('repair 2.5: permission initialization', () => {
     expect(mockApi.register).not.toHaveBeenCalled();
   });
   it.each(['granted', 'failed'])(
-    'a Save waits for the first permission check, including %s',
+    'a Save requires an explicit retry after the permission check, including %s',
     async result => {
       const check = pending();
       (checkNotifications as jest.Mock).mockReturnValue(check.promise);
       render(<LifecycleProbe />);
       await act(tick);
-      let saving!: Promise<any>;
-      await act(async () => {
-        saving = mockStore.dispatch(savePriceAlert(btc, 20));
-        await tick();
-      });
+      await expect(
+        mockStore.dispatch(savePriceAlert(btc, 20)),
+      ).rejects.toMatchObject({code: 'NOT_READY'});
       expect(mockApi.save).not.toHaveBeenCalled();
       expect(mockApi.list).toHaveBeenCalledTimes(1);
       await act(async () => {
         if (result === 'failed')
           check.reject(new Error('permission lookup failed'));
         else check.resolve({status: RESULTS.GRANTED});
-        await saving;
+        await tick();
       });
+      expect(mockApi.save).not.toHaveBeenCalled();
+      await mockStore.dispatch(savePriceAlert(btc, 20));
       expect(mockApi.save).toHaveBeenCalledTimes(1);
       expect(mockState.WATCHLIST.permissionAllowed).toBe(result === 'granted');
       if (result === 'failed')

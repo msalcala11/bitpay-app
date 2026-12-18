@@ -11,15 +11,13 @@ import type {AppDispatch} from '../../utils/hooks';
 import {loadCoinMarkets, subscribeCoinCatalog} from './coin-registry';
 import {
   seedDefaultWatchlist,
-  syncPriceAlerts,
   refreshAlertPreferences,
   reconcileWatchlistCatalog,
   setAlertPermission,
   priceAlertsContextKey,
 } from './watchlist.effects';
 
-// Root mounts only after redux-persist's bootstrap has completed. The queue
-// additionally waits for appWasInit and the active network's identity.
+// The root mounts after persistence has restored the local Watchlist.
 export const useWatchlistLifecycle = () => {
   const store = useStore<RootState>();
   useEffect(() => {
@@ -55,7 +53,6 @@ export const useWatchlistLifecycle = () => {
         if (previous === store.getState().WATCHLIST.permissionAllowed) {
           dispatch(refreshAlertPreferences());
         }
-        void dispatch(syncPriceAlerts());
       }
     };
     const changed = () => {
@@ -65,6 +62,7 @@ export const useWatchlistLifecycle = () => {
       const context = pub ? priceAlertsContextKey(pub) : '';
       const next = JSON.stringify([
         APP.appWasInit,
+        !!APP.identity[APP.network]?.priv,
         context,
         APP.brazeEid,
         APP.notificationsAccepted,
@@ -91,8 +89,11 @@ export const useWatchlistLifecycle = () => {
         return;
       }
       fingerprint = next;
-      dispatch(refreshAlertPreferences());
-      void dispatch(syncPriceAlerts());
+      // Let an explicit toggle in the same event take precedence over a passive refresh.
+      void Promise.resolve().then(() => {
+        if (!disposed && next === fingerprint)
+          dispatch(refreshAlertPreferences());
+      });
     };
     const unsubscribe = store.subscribe(changed);
     const unsubscribeCoins = subscribeCoinCatalog(() =>

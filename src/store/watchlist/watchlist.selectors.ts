@@ -7,7 +7,7 @@ export const selectAlertContext = ({APP, WATCHLIST}: RootState) => {
   return pub ? WATCHLIST.contexts[priceAlertsContextKey(pub)] : undefined;
 };
 export const selectAlertsAvailable = (state: RootState) =>
-  !selectAlertContext(state)?.disabled;
+  state.WATCHLIST.request?.status !== 'disabled';
 export const selectAlertsDeliverable = ({APP, WATCHLIST}: RootState) =>
   alertsDeliverable(
     WATCHLIST.permissionAllowed === true,

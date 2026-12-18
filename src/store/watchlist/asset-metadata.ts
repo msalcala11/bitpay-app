@@ -146,31 +146,12 @@ const isFresh = (snapshot: Snapshot) => {
   );
 };
 
-export const getMarketVersion = () =>
-  latestVersion === undefined
-    ? undefined
-    : {source: url, updatedAt: latestVersion};
-
-// A failed write can leave an older, still unexpired snapshot on disk.
-// Reuse it for display, but require confirmation this session before merging saved rows.
-export const isAssetMetadataConfirmed = (
-  assets?: AssetMetadata,
-  items?: WatchlistCoin[],
-) => {
-  if (
-    !confirmedThisSession ||
-    !cached ||
-    cached.assets !== assets ||
-    !isFresh(cached)
-  )
-    return false;
-  // The native check and disk snapshot may agree on an older publication after a restart.
-  const version = cached.updatedAt ?? 0;
-  return !items?.some(
-    ({marketVersion}) =>
-      marketVersion?.source === url && marketVersion.updatedAt > version,
-  );
-};
+// Browsing can use cached market groups before cross-contract actions are safe.
+export const isAssetMetadataConfirmed = (assets?: AssetMetadata) =>
+  confirmedThisSession &&
+  !!cached &&
+  cached.assets === assets &&
+  isFresh(cached);
 
 export const fetchAssetMetadata = async (scope: 'native' | 'all') => {
   if (scope === 'all') cachedAssetMetadata();

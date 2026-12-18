@@ -110,9 +110,9 @@ it('emits exact edit properties only after a confirmed save, and nothing on fail
   ).rejects.toThrow();
   expect(Analytics.track).not.toHaveBeenCalled();
 });
-it('records removal with its alert and one-based reorder positions', () => {
+it('records removal with its alert and one-based reorder positions', async () => {
   const h = create();
-  h.dispatch(removeCoinFromUi(coin, 'HomeRoot'));
+  await h.dispatch(removeCoinFromUi(coin, 'HomeRoot'));
   expect(Analytics.track).toHaveBeenCalledWith('Watchlist Asset Removed', {
     coin: 'btc',
     context: 'HomeRoot',

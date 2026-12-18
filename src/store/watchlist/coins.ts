@@ -75,7 +75,7 @@ export const selectorKey = (selector: PriceAlertSelector) =>
       )}`;
 
 export interface WatchlistSearchEntry extends WatchlistCoin {
-  // A transient React/search key. Never persisted or used by the request queue.
+  // A transient React/search key. Never persisted or used as a BWS selector.
   displayKey: string;
   aliases?: {name: string; symbol: string}[];
 }
@@ -88,8 +88,7 @@ export interface CatalogAsset {
 }
 export interface CoinCatalog {
   metadata?: AssetMetadata;
-  getMarketVersion?: () => WatchlistCoin['marketVersion'];
-  isMetadataConfirmed: (items?: WatchlistCoin[]) => boolean;
+  isMetadataConfirmed: () => boolean;
   coins: WatchlistSearchEntry[];
   groupKey: (selector: PriceAlertSelector) => string;
   match: (
@@ -262,7 +261,7 @@ export const findWatchlistRow = (
   const exact = selectorKey(coin.selector);
   const row = items.find(item => selectorKey(item.selector) === exact);
   // A cached market can group browse results before it is safe to act on an alias.
-  if (row || !catalog.isMetadataConfirmed(items)) return row;
+  if (row || !catalog.isMetadataConfirmed()) return row;
   const key = catalog.groupKey(coin.selector);
   return items.find(item => catalog.groupKey(item.selector) === key);
 };

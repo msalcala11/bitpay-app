@@ -1,12 +1,12 @@
 import axios from 'axios';
 import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
 import {groupWatchlist} from './watchlist.groups';
-import {PriceAlertQueue} from './price-alerts.queue';
+import {PriceAlerts} from './price-alerts';
 import {
   initialWatchlistState,
   resetLegacyWatchlistState,
 } from './watchlist.reducer';
-import {findWatchlistRow, selectorKey} from './coins';
+import {selectorKey} from './coins';
 import type {WatchlistState} from './watchlist.models';
 
 jest.mock('axios');
@@ -323,7 +323,7 @@ describe('reconciling watched contracts against cached markets', () => {
       alerts: [],
     }));
     const remove = jest.fn();
-    const queue = new PriceAlertQueue({
+    const service = new PriceAlerts({
       catalog: session.getCoinCatalog,
       read: () => state,
       write: value => {
@@ -334,7 +334,7 @@ describe('reconciling watched contracts against cached markets', () => {
       api: () => ({list, remove, register: jest.fn(), save: jest.fn()}),
     });
     return {
-      queue,
+      service,
       list,
       remove,
       get items() {
@@ -358,7 +358,7 @@ describe('reconciling watched contracts against cached markets', () => {
     const original = watchlist(first);
     for (const selector of [ethereum, polygon]) {
       expect(
-        original.queue.add(first.getCoinCatalog().fromSelector(selector)!),
+        original.service.add(first.getCoinCatalog().fromSelector(selector)!),
       ).toBe(true);
     }
     expect(original.items).toHaveLength(2);
@@ -372,7 +372,7 @@ describe('reconciling watched contracts against cached markets', () => {
     const session = restart();
     const restored = watchlist(session, saved);
     const unsubscribe = session.subscribeCoinCatalog(() =>
-      restored.queue.catalogChanged(),
+      restored.service.catalogChanged(),
     );
     get.mockResolvedValueOnce(native(20)).mockResolvedValueOnce({data: split});
     const refresh = session.loadCoinMarkets();
@@ -384,123 +384,31 @@ describe('reconciling watched contracts against cached markets', () => {
     expect(restored.items).toEqual(saved);
   });
 
-  it('rejects an older native confirmation after restarting with a failed full snapshot write', async () => {
+  it('treats a stale market merge as reversible even if both the disk and native response lag', async () => {
     const saved = await saveWithFailedCacheWrite(restart());
-    const session = restart();
-    const restored = watchlist(session, saved);
-    const unsubscribe = session.subscribeCoinCatalog(() =>
-      restored.queue.catalogChanged(),
+    const next = restart();
+    const restored = watchlist(next, saved);
+    const stop = next.subscribeCoinCatalog(() =>
+      restored.service.catalogChanged(),
     );
     try {
-      get
-        .mockResolvedValueOnce(native(10))
-        .mockResolvedValueOnce({data: split});
-      await session.loadCoinMarkets();
+      get.mockResolvedValueOnce(native(10));
+      await next.loadCoinMarkets();
+      const grouped = groupWatchlist(restored.items, next.getCoinCatalog());
+      expect(grouped).toHaveLength(1);
       expect(restored.items).toEqual(saved);
-      expect(
-        findWatchlistRow(session.getCoinCatalog(), [saved[0]], polygon),
-      ).toBeUndefined();
-      await restored.queue.sync();
-      expect(restored.items).toEqual(saved);
-    } finally {
-      unsubscribe();
-    }
-  });
-
-  it('records a newer native version even when the full request fails without rebuilding the catalog', async () => {
-    const first = restart();
-    get
-      .mockResolvedValueOnce(native(20))
-      .mockRejectedValueOnce(new Error('offline'));
-    await first.loadCoinMarkets();
-    const original = watchlist(first);
-    for (const selector of [ethereum, polygon]) {
-      expect(
-        original.queue.add(first.getCoinCatalog().fromSelector(selector)!),
-      ).toBe(true);
-    }
-    const session = restart();
-    get.mockResolvedValueOnce(native(10));
-    await session.loadCoinMarkets();
-    const restored = watchlist(session, original.items);
-    await restored.queue.sync();
-    expect(restored.items).toEqual(original.items);
-    expect(
-      findWatchlistRow(session.getCoinCatalog(), [original.items[0]], polygon),
-    ).toBeUndefined();
-  });
-
-  it('ignores a higher version from another BWS endpoint and drops damaged version data', async () => {
-    const session = restart();
-    get.mockResolvedValueOnce(native(10));
-    await session.loadCoinMarkets();
-    const catalog = session.getCoinCatalog();
-    const [first, second] = [ethereum, polygon].map(
-      selector => catalog.fromSelector(selector)!,
-    );
-    const saved = resetLegacyWatchlistState({
-      ...initialWatchlistState,
-      items: [
-        {
-          ...first,
-          marketVersion: {
-            source: 'https://other.example/v1/assetmetadata/',
-            updatedAt: 30,
-          },
-        },
-        {...second, marketVersion: {source: endpoint, updatedAt: '40'}},
-      ],
-    });
-    expect(saved.items[1]).not.toHaveProperty('marketVersion');
-    const restored = watchlist(session, saved.items);
-    restored.queue.catalogChanged();
-    expect(restored.items.map(item => item.selector)).toEqual([
-      ethereum,
-      polygon,
-    ]);
-    expect(
-      groupWatchlist(restored.items, session.getCoinCatalog()).map(
-        group => group.coin.selector,
-      ),
-    ).toEqual([ethereum]);
-  });
-
-  it('keeps the saved version across display repairs and resumes merging when BWS catches up', async () => {
-    jest.useFakeTimers();
-    try {
-      const saved = await saveWithFailedCacheWrite(restart());
-      const state = resetLegacyWatchlistState({
-        ...initialWatchlistState,
-        items: saved.map(item => ({...item, image: undefined})),
-      });
-      const session = restart();
-      const restored = watchlist(session, state.items);
-      const unsubscribe = session.subscribeCoinCatalog(() =>
-        restored.queue.catalogChanged(),
+      expect(restored.items.every(item => !('marketVersion' in item))).toBe(
+        true,
       );
-      get
-        .mockResolvedValueOnce(native(10))
-        .mockResolvedValueOnce({data: merged});
-      await session.loadCoinMarkets();
-      expect(restored.items).toHaveLength(2);
-      jest.advanceTimersByTime(300001);
-      get.mockReset();
-      get
-        .mockResolvedValueOnce(native(30))
-        .mockResolvedValueOnce({data: {...merged, updatedAt: 30}});
-      await session.loadCoinMarkets();
-      unsubscribe();
-      expect(restored.items.map(item => item.selector)).toEqual([
-        ethereum,
-        polygon,
-      ]);
+      mockDisk.set(endpoint, JSON.stringify(split));
+      const newer = restart();
+      get.mockResolvedValueOnce(native(20));
+      await newer.loadCoinMarkets();
       expect(
-        groupWatchlist(restored.items, session.getCoinCatalog()).map(
-          group => group.coin.selector,
-        ),
-      ).toEqual([ethereum]);
+        groupWatchlist(restored.items, newer.getCoinCatalog()),
+      ).toHaveLength(2);
     } finally {
-      jest.useRealTimers();
+      stop();
     }
   });
 
@@ -517,7 +425,7 @@ describe('reconciling watched contracts against cached markets', () => {
     const session = restart();
     const restored = watchlist(session, saved);
     const unsubscribe = session.subscribeCoinCatalog(() =>
-      restored.queue.catalogChanged(),
+      restored.service.catalogChanged(),
     );
     get.mockClear();
     await session.loadCoinMarkets();
@@ -542,7 +450,7 @@ describe('reconciling watched contracts against cached markets', () => {
       )
       .mockResolvedValueOnce({data: split});
     const refresh = session.loadCoinMarkets();
-    await restored.queue.sync();
+    await restored.service.sync();
     expect(restored.list).toHaveBeenCalledTimes(1);
     expect(restored.remove).not.toHaveBeenCalled();
     const afterSync = restored.items;
@@ -564,7 +472,7 @@ describe('reconciling watched contracts against cached markets', () => {
       );
       const restored = watchlist(session, saved);
       jest.advanceTimersByTime(300001);
-      await restored.queue.sync();
+      await restored.service.sync();
       expect(restored.list).toHaveBeenCalledTimes(1);
       expect(restored.items).toEqual(saved);
     } finally {
@@ -572,13 +480,13 @@ describe('reconciling watched contracts against cached markets', () => {
     }
   });
 
-  it('defers grouping offline and reconciles once when the same version is confirmed without rebuilding', async () => {
+  it('keeps exact membership offline and notifies once when the same version is confirmed without rebuilding', async () => {
     const session = restart();
     const saved = [ethereum, polygon].map(
       s => session.getCoinCatalog().fromSelector(s)!,
     );
     const restored = watchlist(session, saved);
-    const changed = jest.fn(() => restored.queue.catalogChanged());
+    const changed = jest.fn(() => restored.service.catalogChanged());
     const unsubscribe = session.subscribeCoinCatalog(changed);
     get.mockRejectedValueOnce(new Error('offline'));
     await session.loadCoinMarkets();
@@ -590,54 +498,15 @@ describe('reconciling watched contracts against cached markets', () => {
     unsubscribe();
     expect(session.getCoinCatalog()).toBe(catalog);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(restored.items).toEqual(
-      saved.map(item => ({
-        ...item,
-        marketVersion: {source: endpoint, updatedAt: 10},
-      })),
-    );
+    expect(restored.items).toEqual(saved);
     expect(groupWatchlist(restored.items, catalog)).toHaveLength(1);
-  });
-
-  it('advances an existing row only on confirmation even when its display data has not loaded', async () => {
-    const session = restart();
-    const selector = {chain: 'eth', tokenAddress: '0xmissing'};
-    const row = {
-      id: selectorKey(selector),
-      name: 'Missing',
-      symbol: 'TEST',
-      image: {uri: ''},
-      selector,
-    };
-    const restored = watchlist(session, [row]);
-    const stop = session.subscribeCoinCatalog(() =>
-      restored.queue.catalogChanged(),
-    );
-    try {
-      get
-        .mockResolvedValueOnce(native(20))
-        .mockResolvedValueOnce({data: merged});
-      await session.loadCoinMarkets();
-      expect(session.getCoinCatalog().isMetadataConfirmed()).toBe(false);
-      expect(restored.items).toEqual([row]);
-      get.mockResolvedValueOnce(native(20)).mockResolvedValueOnce({
-        data: {...split, assets: {...split.assets, [row.id]: usdc}},
-      });
-      await session.loadCoinMarkets();
-      expect(session.getCoinCatalog().fromSelector(selector)).toBeUndefined();
-      expect(restored.items).toEqual([
-        {...row, marketVersion: {source: endpoint, updatedAt: 20}},
-      ]);
-    } finally {
-      stop();
-    }
   });
 
   it('retains contracts added before a newer market split arrives and fails to persist', async () => {
     const first = restart();
     const original = watchlist(first);
     const unsubscribe = first.subscribeCoinCatalog(() =>
-      original.queue.catalogChanged(),
+      original.service.catalogChanged(),
     );
     try {
       let finish!: (response: ReturnType<typeof native>) => void;
@@ -652,7 +521,9 @@ describe('reconciling watched contracts against cached markets', () => {
       const catalog = first.getCoinCatalog();
       expect(catalog.isMetadataConfirmed()).toBe(false);
       for (const selector of [ethereum, polygon]) {
-        expect(original.queue.add(catalog.fromSelector(selector)!)).toBe(true);
+        expect(original.service.add(catalog.fromSelector(selector)!)).toBe(
+          true,
+        );
       }
       mockWrite.mockImplementationOnce(() => {
         throw new Error('MMKV write failed');
@@ -660,9 +531,9 @@ describe('reconciling watched contracts against cached markets', () => {
       finish(native(20));
       await refresh;
       expect(first.getCoinCatalog().metadata).toEqual(split.assets);
-      expect(original.items.map(item => item.marketVersion)).toEqual([
-        {source: endpoint, updatedAt: 20},
-        {source: endpoint, updatedAt: 20},
+      expect(original.items.map(item => item.selector)).toEqual([
+        ethereum,
+        polygon,
       ]);
     } finally {
       unsubscribe();
@@ -679,7 +550,7 @@ describe('reconciling watched contracts against cached markets', () => {
     const next = restart();
     const restored = watchlist(next, saved.items);
     const stop = next.subscribeCoinCatalog(() =>
-      restored.queue.catalogChanged(),
+      restored.service.catalogChanged(),
     );
     try {
       get

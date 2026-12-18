@@ -153,6 +153,8 @@ export const openPriceAlert =
         ...state.WATCHLIST,
         alertSheet: {
           coin,
+          identity: state.WATCHLIST.activeContext,
+          expected: selectAlertContext(state)?.alerts[coin.id]?.alert,
           context,
           afterAdd,
           isEdit: !!selectAlertContext(state)?.alerts[coin.id],
@@ -203,12 +205,22 @@ export const consumeWatchlistAddition =
   };
 
 export const removeCoinFromUi =
-  (coin: WatchlistCoin, context: 'HomeRoot' | AlertScreenContext): Effect =>
-  (dispatch, getState) => {
+  (
+    coin: WatchlistCoin,
+    context: 'HomeRoot' | AlertScreenContext,
+  ): Effect<Promise<void>> =>
+  async (dispatch, getState) => {
     if (!getState().WATCHLIST.items.some(item => item.id === coin.id)) {
       return;
     }
-    const alert = dispatch(removeWatchlistCoin(coin));
+    let alert;
+    try {
+      alert = await dispatch(removeWatchlistCoin(coin));
+    } catch {
+      dispatch(showPriceAlertError());
+      return;
+    }
+
     dispatch(
       Analytics.track('Watchlist Asset Removed', {
         coin: coin.symbol.toLowerCase(),
