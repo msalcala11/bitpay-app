@@ -573,6 +573,108 @@ describe('reconciling watched contracts against cached markets', () => {
     unsubscribe();
     expect(session.getCoinCatalog()).toBe(catalog);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(restored.items).toEqual([saved[0]]);
+    expect(restored.items).toEqual([
+      {
+        ...saved[0],
+        marketVersion: {source: endpoint, updatedAt: 10},
+      },
+    ]);
+  });
+
+  it('advances an existing row only on confirmation even when its display data has not loaded', async () => {
+    const session = restart();
+    const selector = {chain: 'eth', tokenAddress: '0xmissing'};
+    const row = {
+      id: selectorKey(selector),
+      name: 'Missing',
+      symbol: 'TEST',
+      image: {uri: ''},
+      selector,
+    };
+    const restored = watchlist(session, [row]);
+    const stop = session.subscribeCoinCatalog(() =>
+      restored.queue.catalogChanged(),
+    );
+    try {
+      get
+        .mockResolvedValueOnce(native(20))
+        .mockResolvedValueOnce({data: merged});
+      await session.loadCoinMarkets();
+      expect(session.getCoinCatalog().isMetadataConfirmed()).toBe(false);
+      expect(restored.items).toEqual([row]);
+      get.mockResolvedValueOnce(native(20)).mockResolvedValueOnce({
+        data: {...split, assets: {...split.assets, [row.id]: usdc}},
+      });
+      await session.loadCoinMarkets();
+      expect(session.getCoinCatalog().fromSelector(selector)).toBeUndefined();
+      expect(restored.items).toEqual([
+        {...row, marketVersion: {source: endpoint, updatedAt: 20}},
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('retains contracts added before a newer market split arrives and fails to persist', async () => {
+    const first = restart();
+    const original = watchlist(first);
+    const unsubscribe = first.subscribeCoinCatalog(() =>
+      original.queue.catalogChanged(),
+    );
+    try {
+      let finish!: (response: ReturnType<typeof native>) => void;
+      get
+        .mockReturnValueOnce(
+          new Promise(resolve => {
+            finish = resolve;
+          }),
+        )
+        .mockResolvedValueOnce({data: split});
+      const refresh = first.loadCoinMarkets();
+      const catalog = first.getCoinCatalog();
+      expect(catalog.isMetadataConfirmed()).toBe(false);
+      for (const selector of [ethereum, polygon]) {
+        expect(original.queue.add(catalog.fromSelector(selector)!)).toBe(true);
+      }
+      mockWrite.mockImplementationOnce(() => {
+        throw new Error('MMKV write failed');
+      });
+      finish(native(20));
+      await refresh;
+      expect(first.getCoinCatalog().metadata).toEqual(split.assets);
+      expect(original.items.map(item => item.marketVersion)).toEqual([
+        {source: endpoint, updatedAt: 20},
+        {source: endpoint, updatedAt: 20},
+      ]);
+    } finally {
+      unsubscribe();
+    }
+
+    const saved = resetLegacyWatchlistState(
+      JSON.parse(
+        JSON.stringify({
+          ...initialWatchlistState,
+          items: original.items,
+        }),
+      ),
+    );
+    const next = restart();
+    const restored = watchlist(next, saved.items);
+    const stop = next.subscribeCoinCatalog(() =>
+      restored.queue.catalogChanged(),
+    );
+    try {
+      get
+        .mockResolvedValueOnce(native(10))
+        .mockResolvedValueOnce({data: split});
+      await next.loadCoinMarkets();
+      expect(restored.items.map(item => item.selector)).toEqual([
+        ethereum,
+        polygon,
+      ]);
+      expect(restored.items).toEqual(saved.items);
+    } finally {
+      stop();
+    }
   });
 });

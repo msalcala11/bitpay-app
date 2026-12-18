@@ -943,16 +943,20 @@ export class PriceAlertQueue {
   catalogChanged() {
     const state = this.deps.read();
     const catalog = this.deps.catalog();
+    const confirmed = catalog.isMetadataConfirmed(state.items);
     const items = state.items.map(item => {
+      // Rows added during the refresh must retain the confirmed version even
+      // if the disk snapshot failed to update or the token list is still loading.
+      const row = confirmed ? this.savedCoin(item, catalog) : item;
       const display = catalog.fromSelector(item.selector);
       return display
         ? {
-            ...item,
+            ...row,
             name: display.name,
             symbol: display.symbol,
             image: display.image,
           }
-        : item;
+        : row;
     });
     this.deps.write(this.groupItems({...state, items}));
     const ticket = this.activate();
