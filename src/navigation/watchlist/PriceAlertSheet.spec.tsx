@@ -1,6 +1,8 @@
 import React from 'react';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import PriceAlertSheet from './PriceAlertSheet';
+import {buildCoinCatalog} from '../../store/watchlist/coins';
+import {PriceAlertQueue} from '../../store/watchlist/price-alerts.queue';
 import {closePriceAlert, saveAlertFromUi} from './watchlistUi.effects';
 import haptic from '../../components/haptic-feedback/haptic';
 
@@ -102,6 +104,7 @@ it('keeps 10% as the default and an ordinary tap saves 5%', async () => {
     mockState.WATCHLIST.alertSheet.coin,
     5,
     'Watchlist',
+    42,
   );
 });
 
@@ -132,6 +135,7 @@ it('selects 0.1% after a three-second hold, keeps it on release and waits for Sa
     mockState.WATCHLIST.alertSheet.coin,
     0.1,
     'Watchlist',
+    42,
   );
 });
 
@@ -167,6 +171,80 @@ it('limits the hidden threshold to the first chip and the current sheet', () => 
   view.rerender(<PriceAlertSheet />);
   expect(view.queryByText('0.1%')).toBeNull();
   expect(view.getByLabelText('10%').props.accessibilityState.checked).toBe(
+    true,
+  );
+});
+
+it('replaces the draft threshold with the existing alert when a market is confirmed', () => {
+  let confirmed = false;
+  const market = {marketId: 'usd-coin', marketCapUsd: 100, isStableCoin: true};
+  const token = {symbol: 'USDC', name: 'USD Coin', decimals: 6};
+  const catalog = buildCoinCatalog(
+    [],
+    {
+      tokenOptionsByAddress: {
+        '0xabc_e': {...token, address: '0xabc'},
+        '0xdef_m': {...token, address: '0xdef'},
+      },
+      tokenDataByAddress: {},
+    },
+    {'token:eth:0xabc': market, 'token:matic:0xdef': market},
+    () => confirmed,
+  );
+  const eth = catalog.fromSelector({chain: 'eth', tokenAddress: '0xabc'})!;
+  const polygon = catalog.fromSelector({
+    chain: 'matic',
+    tokenAddress: '0xdef',
+  })!;
+  mockState.context.alerts[eth.id] = {
+    alert: {...eth.selector, thresholdPct: 20},
+  };
+  mockState.context.unresolved = [];
+  mockState.WATCHLIST = {
+    ...mockState.WATCHLIST,
+    items: [eth],
+    contexts: {active: mockState.context},
+    alertSheet: {
+      ...mockState.WATCHLIST.alertSheet,
+      coin: polygon,
+      afterAdd: false,
+    },
+  };
+  const queue = new PriceAlertQueue({
+    catalog: () => catalog,
+    read: () => mockState.WATCHLIST,
+    write: value => {
+      mockState.WATCHLIST = value;
+    },
+    environment: () => ({
+      context: 'active',
+      pushEnabled: false,
+      currency: 'USD',
+    }),
+    getBrazeDeviceId: async () => null,
+    api: () => {
+      throw new Error('Confirmation must not submit an alert');
+    },
+  });
+  const view = render(<PriceAlertSheet />);
+  expect(view.getByText('Set Price Alert')).toBeTruthy();
+  expect(view.getByLabelText('10%').props.accessibilityState.checked).toBe(
+    true,
+  );
+  fireEvent.press(view.getByText('5%'));
+  confirmed = true;
+  queue.catalogChanged();
+  view.rerender(<PriceAlertSheet />);
+  expect(view.getByText('Edit Price Alert')).toBeTruthy();
+  expect(view.getByLabelText('20%').props.accessibilityState.checked).toBe(
+    true,
+  );
+  expect(view.getByText('Turn Off Price Alert')).toBeTruthy();
+  expect(saveAlertFromUi).not.toHaveBeenCalled();
+  fireEvent.press(view.getByText('15%'));
+  queue.catalogChanged();
+  view.rerender(<PriceAlertSheet />);
+  expect(view.getByLabelText('15%').props.accessibilityState.checked).toBe(
     true,
   );
 });

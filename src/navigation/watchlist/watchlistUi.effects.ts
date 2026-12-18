@@ -239,12 +239,14 @@ export const saveAlertFromUi =
     coin: WatchlistCoin,
     threshold: PriceAlertThreshold,
     context: AlertScreenContext,
+    nonce?: number,
   ): Effect<Promise<PriceAlert | undefined>> =>
   async (dispatch, getState) => {
-    const previous = selectAlertContext(getState())?.alerts[coin.id]?.alert;
-    const watched = getState().WATCHLIST.items.some(
-      item => item.id === coin.id,
-    );
+    const state = getState();
+    const sheet = state.WATCHLIST.alertSheet;
+    if (nonce !== undefined && (!sheet?.open || sheet.nonce !== nonce)) return;
+    const previous = selectAlertContext(state)?.alerts[coin.id]?.alert;
+    const watched = state.WATCHLIST.items.some(item => item.id === coin.id);
     const saved = await dispatch(savePriceAlert(coin, threshold));
     if (saved) {
       if (!watched) {

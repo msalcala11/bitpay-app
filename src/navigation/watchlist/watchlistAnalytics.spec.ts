@@ -71,6 +71,16 @@ it('waits for the alert sheet to finish dismissing before opening another native
   state.WATCHLIST.alertSheet = undefined;
   expect(canOpen()).toBe(true);
 });
+it('ignores a Save callback from a replaced or dismissed sheet', async () => {
+  const h = create();
+  Object.assign(h.state.WATCHLIST.alertSheet, {nonce: 43});
+  await h.dispatch(saveAlertFromUi(coin, 10, 'PriceChart', 42));
+  h.state.WATCHLIST.alertSheet.open = false;
+  await h.dispatch(saveAlertFromUi(coin, 10, 'PriceChart', 43));
+  expect(savePriceAlert).not.toHaveBeenCalled();
+  expect(Analytics.track).not.toHaveBeenCalled();
+});
+
 it('emits exact edit properties only after a confirmed save, and nothing on failure', async () => {
   const h = create();
   let resolve!: (value: any) => void;

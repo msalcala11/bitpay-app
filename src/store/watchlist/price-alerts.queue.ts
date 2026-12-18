@@ -143,7 +143,7 @@ export class PriceAlertQueue {
       context: AlertContextState,
       state: WatchlistState,
     ) => Partial<AlertContextState>,
-    items?: WatchlistCoin[],
+    saved?: Pick<WatchlistState, 'items' | 'alertSheet'>,
   ) {
     if (!this.current(ticket)) {
       return;
@@ -151,7 +151,7 @@ export class PriceAlertQueue {
     const state = this.deps.read();
     this.deps.write({
       ...state,
-      ...(items ? {items} : {}),
+      ...saved,
       contexts: {
         ...state.contexts,
         [ticket.key]: {
@@ -348,6 +348,29 @@ export class PriceAlertQueue {
     return row;
   }
 
+  // A draft threshold is never consent to edit an existing alert. A new nonce
+  // remounts the form with that alert's saved threshold and invalidates old callbacks.
+  private reviewExistingAlert(state: WatchlistState, target: WatchlistCoin) {
+    const sheet = state.alertSheet;
+    if (
+      !sheet?.open ||
+      sheet.saved ||
+      (sheet.isEdit && sheet.coin.id === target.id)
+    )
+      return state;
+    const key = this.deps.environment().context;
+    if (!key || !state.contexts[key]?.alerts[target.id]?.alert) return state;
+    return {
+      ...state,
+      alertSheet: {
+        ...sheet,
+        coin: target,
+        isEdit: true,
+        nonce: sheet.nonce + 1,
+      },
+    };
+  }
+
   // Coalesce rows when metadata arrives late. Keep an alerted contract in the
   // first position for its market. If two saved alerts now share a market,
   // keep both accessible until the user turns one off.
@@ -376,7 +399,18 @@ export class PriceAlertQueue {
         else items[index] = item;
       }
     }
-    return items.length === state.items.length ? state : {...state, items};
+    const grouped =
+      items.length === state.items.length ? state : {...state, items};
+    const sheet = grouped.alertSheet;
+    if (!sheet?.open || sheet.saved) return grouped;
+    const target = findWatchlistRow(
+      catalog,
+      grouped.items,
+      sheet.coin.selector,
+    );
+    return target && target.id !== sheet.coin.id
+      ? this.reviewExistingAlert(grouped, target)
+      : grouped;
   }
 
   private finishOrder(ticket: Ticket, order: number) {
@@ -662,6 +696,22 @@ export class PriceAlertQueue {
       return Promise.reject(new PriceAlertsError('NOT_READY'));
     }
     const state = this.deps.read();
+    const sheet = state.alertSheet;
+    const needsReview = (current: WatchlistState, target: WatchlistCoin) => {
+      if (!sheet?.open) return false;
+      if (
+        sheet.saved ||
+        sheet.coin.id !== input.id ||
+        !current.alertSheet?.open ||
+        current.alertSheet.nonce !== sheet.nonce
+      )
+        return true;
+      const reviewed = this.reviewExistingAlert(current, target);
+      if (reviewed === current) return false;
+      this.deps.write(reviewed);
+      return true;
+    };
+    if (needsReview(state, coin)) return Promise.resolve(undefined);
     if (
       !state.items.some(item => item.id === coin.id) &&
       state.items.length >= WATCHLIST_MAX_ASSETS
@@ -699,6 +749,9 @@ export class PriceAlertQueue {
         return;
       }
       const beforeSave = this.deps.read();
+      // Permission and registration can finish after a new catalog or alert list arrives.
+      if (sheet?.open && needsReview(beforeSave, this.selectedCoin(input)))
+        return;
       if (
         !beforeSave.items.some(item => item.id === coin.id) &&
         beforeSave.items.length >= WATCHLIST_MAX_ASSETS
@@ -751,7 +804,14 @@ export class PriceAlertQueue {
             unknownSelectors,
           };
         },
-        items,
+        {
+          items,
+          // A refresh during the success animation must not reopen this first save as an edit.
+          ...(sheet?.open &&
+            latest.alertSheet === sheet && {
+              alertSheet: {...sheet, saved: true},
+            }),
+        },
       );
       return saved;
     }).finally(() => {

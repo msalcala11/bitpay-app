@@ -1659,3 +1659,134 @@ it('does not redirect a pending Polygon save to an ETH contract when no row exis
     [selectorKey(tickerPolygon), 15],
   ]);
 });
+
+const openUnconfirmedSheet = async () => {
+  const h = harness();
+  let confirmed = false;
+  const current = {...catalog, isMetadataConfirmed: () => confirmed};
+  h.setCatalog(current);
+  h.register();
+  h.held.set(usdc.id, alert(usdc.selector, 20));
+  await h.queue.sync();
+
+  const asset = {
+    ...polygonUsdc,
+    currencyAbbreviation: 'usdc',
+    network: 'livenet',
+  };
+  const coin =
+    findWatchlistRow(current, h.state.items, asset) || current.match(asset)!;
+  expect(coin.selector).toEqual(polygonUsdc);
+  expect(h.context.alerts[coin.id]).toBeUndefined();
+  h.state = {
+    ...h.state,
+    alertSheet: {
+      coin,
+      context: 'PriceChart',
+      afterAdd: false,
+      isEdit: false,
+      open: true,
+      nonce: 1,
+    },
+  };
+
+  return {
+    h,
+    coin,
+    confirm: () => {
+      confirmed = true;
+    },
+  };
+};
+
+it('opens the existing alert for review when confirmation changes the target, and requires another Save', async () => {
+  const {h, coin, confirm} = await openUnconfirmedSheet();
+  confirm();
+  h.queue.catalogChanged();
+  const sheet = h.state.alertSheet!;
+  expect(sheet).toMatchObject({
+    coin: {id: usdc.id},
+    context: 'PriceChart',
+    open: true,
+    isEdit: true,
+  });
+  expect(sheet.nonce).not.toBe(1);
+  h.queue.catalogChanged();
+  expect(h.state.alertSheet).toBe(sheet);
+
+  // An event from the old rendered form can arrive before React replaces it.
+  await h.queue.save(coin, 10);
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.held.get(usdc.id)?.thresholdPct).toBe(20);
+  await h.queue.save(sheet.coin, 15);
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+  expect(h.held.get(usdc.id)?.thresholdPct).toBe(15);
+});
+
+it('does not reopen the form on its own first successful save to an equivalent watched contract', async () => {
+  const {h, coin, confirm} = await openUnconfirmedSheet();
+  h.held.clear();
+  h.advance();
+  await h.queue.sync();
+  const draft = h.state.alertSheet;
+  confirm();
+  h.queue.catalogChanged();
+  expect(h.state.alertSheet).toBe(draft);
+  await h.queue.save(coin, 15);
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+  expect(h.held.get(usdc.id)?.thresholdPct).toBe(15);
+  h.queue.catalogChanged();
+  expect(h.state.alertSheet).toMatchObject({
+    isEdit: false,
+    nonce: draft!.nonce,
+    saved: true,
+  });
+});
+
+it('rechecks the target on Save even before the catalog listener runs', async () => {
+  const {h, coin, confirm} = await openUnconfirmedSheet();
+  confirm();
+  await h.queue.save(coin, 10);
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.held.get(usdc.id)?.thresholdPct).toBe(20);
+  expect(h.state.alertSheet).toMatchObject({
+    coin: {id: usdc.id},
+    isEdit: true,
+    open: true,
+  });
+});
+
+it.each([true, false])(
+  'rechecks a save waiting on permission when confirmation arrives (listener: %s)',
+  async notify => {
+    const {h, coin, confirm} = await openUnconfirmedSheet();
+    h.env = {...h.env, pushEnabled: undefined};
+    const saving = h.queue.save(coin, 10);
+    confirm();
+    if (notify) h.queue.catalogChanged();
+    h.env = {...h.env, pushEnabled: false};
+    h.queue.permissionChanged();
+    await saving;
+    expect(h.api.save).not.toHaveBeenCalled();
+    expect(h.held.get(usdc.id)?.thresholdPct).toBe(20);
+    expect(h.state.alertSheet).toMatchObject({
+      coin: {id: usdc.id},
+      isEdit: true,
+      open: true,
+    });
+  },
+);
+
+it('leaves an unrelated draft and a dismissed sheet alone when metadata changes', async () => {
+  const {h, confirm} = await openUnconfirmedSheet();
+  const original = h.state.alertSheet!;
+  const unrelated = {...original, coin: btc};
+  h.state = {...h.state, alertSheet: unrelated};
+  confirm();
+  h.queue.catalogChanged();
+  expect(h.state.alertSheet).toBe(unrelated);
+  const closed = {...original, open: false};
+  h.state = {...h.state, alertSheet: closed};
+  h.queue.catalogChanged();
+  expect(h.state.alertSheet).toBe(closed);
+});

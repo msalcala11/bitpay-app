@@ -153,7 +153,7 @@ const AlertForm = ({
     setButtonState('loading');
     try {
       const saved = await dispatch(
-        saveAlertFromUi(sheet.coin, threshold, sheet.context),
+        saveAlertFromUi(sheet.coin, threshold, sheet.context, sheet.nonce),
       );
       if (!mounted.current) {
         return;
