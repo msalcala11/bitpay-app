@@ -1,5 +1,5 @@
 import {
-  updateRegistration,
+  RegistrationWriter,
   updateAlertCurrency,
 } from './price-alerts.preferences';
 const current = {
@@ -8,38 +8,36 @@ const current = {
   pushEnabled: true,
 };
 const previous = {...current, registered: true as const, brazeDeviceId: 'old'};
-it('derives registration changes from the current permission and device', async () => {
-  const api = {register: jest.fn().mockResolvedValue(previous)};
-  await updateRegistration(
+it('only suppresses unchanged fields after verification', async () => {
+  const writer = new RegistrationWriter(previous);
+  const api = {
+    register: jest.fn().mockResolvedValue(previous),
+    list: jest.fn(),
+  };
+  const publish = jest.fn();
+  await writer.write(api, () => ({pushEnabled: true}), publish);
+  expect(api.register).toHaveBeenCalledWith({pushEnabled: true});
+  await writer.write(api, () => ({pushEnabled: true}), publish);
+  expect(api.register).toHaveBeenCalledTimes(1);
+  api.register.mockResolvedValueOnce({
+    ...previous,
+    brazeDeviceId: null,
+    pushEnabled: false,
+  });
+  await writer.write(
     api,
-    previous,
-    async () => null,
-    () => ({...current, pushEnabled: false}),
+    () => ({...current, brazeDeviceId: null, pushEnabled: false}),
+    publish,
   );
-  expect(api.register).toHaveBeenCalledWith({
+  expect(api.register).toHaveBeenLastCalledWith({
     pushEnabled: false,
     brazeDeviceId: null,
   });
-  await updateRegistration(
-    api,
-    previous,
-    async () => 'old',
-    () => current,
-  );
-  expect(api.register).toHaveBeenCalledTimes(1);
 });
-it('abandons a stale identity after the native device lookup', async () => {
-  const api = {register: jest.fn()};
-  let active = true;
-  await updateRegistration(
-    api,
-    previous,
-    async () => {
-      active = false;
-      return 'new';
-    },
-    () => (active ? current : undefined),
-  );
+it('abandons a superseded operation before writing', async () => {
+  const writer = new RegistrationWriter();
+  const api = {register: jest.fn(), list: jest.fn()};
+  await writer.write(api, () => undefined, jest.fn());
   expect(api.register).not.toHaveBeenCalled();
 });
 it('uses the confirmed threshold and case-sensitive selector on currency changes', async () => {

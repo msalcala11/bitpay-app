@@ -1,4 +1,8 @@
-import {PriceAlertsError, type PriceAlertsApi} from '../../api/price-alerts';
+import {
+  PriceAlertsError,
+  priceAlertsError,
+  type PriceAlertsApi,
+} from '../../api/price-alerts';
 import type {
   PriceAlert,
   PriceAlertPreferences,
@@ -6,76 +10,100 @@ import type {
 } from '../../api/price-alerts/price-alerts.types';
 import {alertCurrency} from './coins';
 
-type Preferences = {
-  externalUserId?: string;
-  pushEnabled?: boolean;
-  priceAlertsEnabled: boolean;
-};
+type Fields = Partial<PriceAlertPreferences>;
+type RegistrationApi = Pick<PriceAlertsApi, 'register' | 'list'>;
 
-// A missing device ID clears an old installation's destination. Read the
-// account and permission again after waiting for the native SDK.
-export async function updateRegistration(
-  api: Pick<PriceAlertsApi, 'register'>,
-  previous: PriceAlertRegistration | undefined,
-  deviceId: () => Promise<string | null>,
-  current: () => Preferences | undefined,
-  explicitEnabled?: boolean,
-) {
-  const brazeDeviceId = await deviceId();
-  const values = current();
-  if (!values || values.pushEnabled === undefined) return;
-  if (!values.externalUserId) throw new PriceAlertsError('MISSING_BRAZE_ID');
-  const desired: Partial<PriceAlertPreferences> = {
-    externalUserId: values.externalUserId,
-    brazeDeviceId,
-    pushEnabled: values.pushEnabled,
-  };
-  // Existing opt-ins belong to BWS. Only the user's toggle can change them.
-  if (!previous?.registered || explicitEnabled !== undefined)
-    desired.priceAlertsEnabled = explicitEnabled ?? values.priceAlertsEnabled;
-  const changes: Partial<PriceAlertPreferences> = {};
+function changesFor(desired: Fields, previous?: PriceAlertRegistration) {
+  const changes: Fields = {};
   for (const key of Object.keys(desired) as (keyof PriceAlertPreferences)[]) {
     if (!previous?.registered || previous[key] !== desired[key])
       Object.assign(changes, {[key]: desired[key]});
   }
-  if (!Object.keys(changes).length) return previous;
-  return api.register(changes);
+  return changes;
 }
 
-export type RegistrationChange = {
-  // Only a still-current Save may create a registration for the first time.
-  canCreate?: () => boolean;
-  enabled?: boolean;
-};
-
-// Coalesce updates while a single registration PUT is in flight. Only keep
-// the most recent requested settings, never a list of mutations to replay.
+// One writer per signing identity and endpoint. Cached data can establish that
+// a registration exists, but only a verified snapshot can suppress a write.
 export class RegistrationWriter {
-  confirmed?: PriceAlertRegistration;
-  private pending?: RegistrationChange;
-  private running?: Promise<void>;
+  private tail = Promise.resolve();
+  private verified = false;
+  private version = 0;
+  private snapshot?: PriceAlertRegistration;
+  constructor(cached?: PriceAlertRegistration) {
+    this.snapshot = cached;
+  }
 
-  update(
-    change: RegistrationChange,
-    send: (next: RegistrationChange) => Promise<void>,
+  get revision() {
+    return this.version;
+  }
+  get registered() {
+    return !!this.snapshot?.registered;
+  }
+  get confirmed() {
+    return this.verified ? this.snapshot : undefined;
+  }
+
+  observe(revision: number, registration: PriceAlertRegistration) {
+    if (revision === this.version) {
+      this.snapshot = registration;
+      this.verified = true;
+      this.version++;
+    }
+    return this.snapshot ?? registration;
+  }
+
+  // Serialize PUTs, but settle each caller against its own acknowledgement.
+  // Neither the device lookup nor a recovery GET holds the writer.
+  async write(
+    api: RegistrationApi,
+    prepare: () => Fields | undefined,
+    publish: (registration: PriceAlertRegistration) => void,
   ) {
-    this.pending = {...this.pending, ...change};
-    this.running ??= Promise.resolve().then(async () => {
+    const operation = this.tail.then(async () => {
+      const desired = prepare();
+      if (!desired) return;
+      const changes = changesFor(desired, this.confirmed);
+      if (!Object.keys(changes).length)
+        return {desired, registration: this.confirmed};
+      let response: PriceAlertRegistration;
       try {
-        while (this.pending) {
-          const next = this.pending;
-          this.pending = undefined;
-          try {
-            await send(next);
-          } catch (error) {
-            if (!this.pending) throw error;
-          }
-        }
-      } finally {
-        this.running = undefined;
+        response = await api.register(changes);
+      } catch (cause) {
+        if (!priceAlertsError(cause).outcomeUnknown) throw cause;
+        this.verified = false;
+        return {desired, recover: ++this.version};
       }
+      const registration = this.observe(this.version, response);
+      publish(registration);
+      return {desired, registration};
     });
-    return this.running;
+    this.tail = operation.then(
+      () => {},
+      () => {},
+    );
+    const result = await operation;
+    if (!result) return;
+    let registration = result.registration;
+    if (result.recover !== undefined) {
+      // The rule has not been submitted. Keep registration uncertainty separate
+      // from an ambiguous PUT/DELETE of the rule itself.
+      try {
+        const read = await api.list();
+        if (this.version === result.recover) {
+          publish(this.observe(result.recover, read.registration));
+        }
+        registration = this.confirmed;
+      } catch (cause) {
+        const {code, status} = priceAlertsError(cause);
+        throw new PriceAlertsError(code, status);
+      }
+    }
+    if (
+      !registration?.registered ||
+      Object.keys(changesFor(result.desired, registration)).length
+    )
+      throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED');
+    return registration;
   }
 }
 

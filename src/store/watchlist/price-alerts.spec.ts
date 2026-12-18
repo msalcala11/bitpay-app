@@ -908,3 +908,187 @@ it('does not recreate an alert removed while a currency refresh is checking the 
   expect(h.api.save).not.toHaveBeenCalled();
   expect(h.held.size).toBe(0);
 });
+it('reconciles an uncertain device write before suppressing the next push opt-out', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const write = h.api.register.getMockImplementation()!;
+  h.env = {...h.env, pushEnabled: true};
+  h.api.register.mockImplementationOnce(async changes => {
+    await write(changes);
+    throw new Error('response lost after commit');
+  });
+  h.api.list.mockRejectedValueOnce(new Error('recovery read unavailable'));
+  await h.service.sync('preferences');
+  expect(h.api.register).toHaveBeenCalledWith({pushEnabled: true});
+  expect(h.api.list).toHaveBeenCalledTimes(2);
+  // BWS applied the first write before the response failed. Nothing is still in flight.
+  h.env = {...h.env, pushEnabled: false};
+  await h.service.sync('preferences');
+  await tick();
+  expect((await h.api.list()).registration).toMatchObject({pushEnabled: false});
+});
+
+it('keeps an acknowledged explicit opt-out successful if a later device repair fails', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const write = h.api.register.getMockImplementation()!;
+  const gate = deferred<void>();
+  h.api.register.mockImplementationOnce(async changes => {
+    await gate.promise;
+    return write(changes);
+  });
+  const toggle = h.service.setEnabled(false);
+  await tick();
+  h.env = {...h.env, pushEnabled: true};
+  h.api.register.mockRejectedValueOnce(
+    new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 429),
+  );
+  const pref = h.service.sync('preferences');
+  gate.resolve();
+  await pref;
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  await expect(toggle).resolves.toBeUndefined();
+});
+
+it.each([otherDevice, null])(
+  'does not create a new alert if the recovered registration still targets an old device (current %s)',
+  async current => {
+    const h = harness();
+    h.env = {...h.env, pushEnabled: true};
+    h.register();
+    await h.service.sync();
+    const read = h.api.list.getMockImplementation()!;
+    h.api.list.mockImplementation(async () => {
+      const response = await read();
+      return {...response, registration: {...response.registration}};
+    });
+    h.getBrazeDeviceId.mockResolvedValue(current);
+    h.api.register.mockRejectedValueOnce(new Error('lost device update'));
+    await h.service.save(btc, 15).catch(() => undefined);
+    await tick();
+    expect(h.api.register).toHaveBeenCalledWith({brazeDeviceId: current});
+    expect((await h.api.list()).registration).toMatchObject({
+      brazeDeviceId: device,
+      pushEnabled: true,
+    });
+    expect(h.api.save).not.toHaveBeenCalled();
+    expect(h.held.size).toBe(0);
+  },
+);
+
+it('resolves an acknowledged toggle while a subsequent device repair is still pending', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const write = h.api.register.getMockImplementation()!;
+  const ack = deferred<void>(),
+    repair = deferred<void>();
+  h.api.register
+    .mockImplementationOnce(async changes => {
+      await ack.promise;
+      return write(changes);
+    })
+    .mockImplementationOnce(async changes => {
+      await repair.promise;
+      return write(changes);
+    });
+  let finished = false;
+  const toggle = h.service.setEnabled(false).then(() => {
+    finished = true;
+  });
+  await tick();
+  h.env = {...h.env, pushEnabled: true};
+  const background = h.service.sync('preferences');
+  ack.resolve();
+  await tick();
+  expect(h.api.register).toHaveBeenCalledTimes(2);
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  expect(finished).toBe(true);
+  repair.resolve();
+  await Promise.all([toggle, background]);
+});
+
+it.each([true, false])(
+  'saves with an explicitly acknowledged null device and pushEnabled=%s',
+  async pushEnabled => {
+    const h = harness();
+    h.env = {...h.env, pushEnabled};
+    h.register();
+    await h.service.sync();
+    h.getBrazeDeviceId.mockResolvedValue(null);
+    await h.service.save(btc, 15);
+    expect(h.api.register).toHaveBeenLastCalledWith({brazeDeviceId: null});
+    expect(h.api.save).toHaveBeenCalledTimes(1);
+    expect(h.context.registration).toMatchObject({
+      brazeDeviceId: null,
+      pushEnabled,
+    });
+  },
+);
+
+it('rejects a registration acknowledgement with an unexpected push setting before saving', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  h.env = {...h.env, pushEnabled: true};
+  const old = (await h.api.list()).registration;
+  h.api.register.mockResolvedValueOnce({...old});
+  await expect(h.service.save(btc, 15)).rejects.toThrow();
+  expect(h.api.save).not.toHaveBeenCalled();
+});
+
+it('accepts recovery only when the new device and current permission were applied', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  h.getBrazeDeviceId.mockResolvedValue(otherDevice);
+  const write = h.api.register.getMockImplementation()!;
+  h.api.register.mockImplementationOnce(async changes => {
+    await write(changes);
+    throw new Error('response lost');
+  });
+  await h.service.save(btc, 15);
+  expect(h.context.registration).toMatchObject({
+    brazeDeviceId: otherDevice,
+    pushEnabled: false,
+  });
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+});
+
+it('does not mark alert CRUD uncertain when only registration recovery failed', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  h.getBrazeDeviceId.mockResolvedValue(otherDevice);
+  h.api.register.mockRejectedValueOnce(new Error('registration response lost'));
+  h.api.list.mockRejectedValueOnce(new Error('recovery read unavailable'));
+  await expect(h.service.save(btc, 10)).rejects.toThrow();
+  expect(h.api.list).toHaveBeenCalledTimes(2);
+  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.state.request).toMatchObject({status: 'ready', uncertain: false});
+  await h.service.save(btc, 10);
+  expect(h.api.register).toHaveBeenCalledTimes(2);
+  expect(h.api.save).toHaveBeenCalledTimes(1);
+});
+
+it('does not hold an explicit opt-out behind a recovery read or let the old read overwrite it', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const stale = await h.api.list();
+  const read = deferred<typeof stale>();
+  h.api.list.mockReturnValueOnce(read.promise);
+  h.api.register.mockRejectedValueOnce(new Error('lost response'));
+  h.env = {...h.env, pushEnabled: true};
+  const first = h.service.preferencesChanged();
+  await tick();
+  expect(h.api.list).toHaveBeenCalledTimes(3);
+  await h.service.setEnabled(false);
+  expect(h.state.priceAlertsEnabled).toBe(false);
+  read.resolve(stale);
+  await first;
+  expect(h.context.registration).toMatchObject({priceAlertsEnabled: false});
+  expect(h.state.priceAlertsEnabled).toBe(false);
+});

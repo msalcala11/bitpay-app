@@ -7,6 +7,7 @@ import type {
   PriceAlert,
   PriceAlertThreshold,
   PriceAlertsResponse,
+  PriceAlertPreferences,
 } from '../../api/price-alerts/price-alerts.types';
 import {reviewSheet} from './alert-form';
 import {
@@ -19,8 +20,6 @@ import {
 import {checkWatchlistCapacity} from './watchlist.groups';
 import {
   RegistrationWriter,
-  type RegistrationChange,
-  updateRegistration,
   updateAlertCurrency,
 } from './price-alerts.preferences';
 import {
@@ -89,7 +88,7 @@ export class PriceAlerts {
   private writer(key: string) {
     let writer = this.writers.get(key);
     if (!writer) {
-      writer = new RegistrationWriter();
+      writer = new RegistrationWriter(this.context(key).registration);
       this.writers.set(key, writer);
     }
     return writer;
@@ -208,71 +207,66 @@ export class PriceAlerts {
     }
   }
 
-  private async register(key: string, change: RegistrationChange = {}) {
+  private writeRegistration(
+    key: string,
+    prepare: () => Partial<PriceAlertPreferences> | undefined,
+  ) {
     const writer = this.writer(key);
-    await writer.update(change, async ({canCreate, enabled}) => {
-      if (this.deps.environment().context !== key) return;
-      const previous = writer.confirmed ?? this.context(key).registration;
-      if (!previous?.registered && !canCreate?.()) return;
-      const api = this.deps.api();
-      let registration;
-      try {
-        registration = await updateRegistration(
-          api,
-          previous,
-          this.deps.getBrazeDeviceId,
-          () => {
-            const env = this.deps.environment();
-            if (
-              env.context !== key ||
-              (!previous?.registered && !canCreate?.())
-            )
-              return;
-            return {
-              ...env,
-              priceAlertsEnabled: this.deps.read().priceAlertsEnabled,
-            };
-          },
-          enabled,
-        );
-      } catch (error) {
-        // A lost response may have applied the toggle. Read it back without
-        // repeating the write or disturbing an unrelated rule operation.
-        if (
-          !priceAlertsError(error).outcomeUnknown ||
-          this.deps.environment().context !== key
+    return writer.write(
+      this.deps.api(),
+      () => (this.deps.environment().context === key ? prepare() : undefined),
+      registration => {
+        const active = this.deps.environment();
+        if (active.context !== key || !registration.registered) return;
+        // Never show a previous Braze account as the active destination.
+        if (registration.externalUserId === active.externalUserId)
+          this.updateContext(
+            key,
+            {registration},
+            {priceAlertsEnabled: registration.priceAlertsEnabled},
+          );
+        else if (
+          this.deps.read().priceAlertsEnabled !==
+          registration.priceAlertsEnabled
         )
-          throw error;
-        registration = (await api.list()).registration;
-      }
-      if (!registration || registration === previous) return;
-      // Retain an old destination's acknowledgement for the next comparison,
-      // even when the UI is already showing the replacement account.
-      writer.confirmed = registration;
-      const active = this.deps.environment();
-      if (
-        active.context === key &&
-        registration.registered &&
-        registration.externalUserId === active.externalUserId
-      ) {
-        this.updateContext(
-          key,
-          {registration},
-          {priceAlertsEnabled: registration.priceAlertsEnabled},
-        );
-      }
+          this.deps.write({
+            ...this.deps.read(),
+            priceAlertsEnabled: registration.priceAlertsEnabled,
+          });
+      },
+    );
+  }
+
+  private async refreshDevice(key: string, request?: AlertRequest) {
+    const writer = this.writer(key);
+    const device = await this.deps.getBrazeDeviceId();
+    if (this.deps.environment().context !== key) return;
+    return this.writeRegistration(key, () => {
+      if (request && !this.current(request)) return;
+      if (!request && !writer.registered) return;
+      const {externalUserId, pushEnabled} = this.deps.environment();
+      if (pushEnabled === undefined) return;
+      if (!externalUserId) throw new PriceAlertsError('MISSING_BRAZE_ID');
+      return {
+        externalUserId,
+        brazeDeviceId: device,
+        pushEnabled,
+        // Only initial creation or a user toggle may set the alert preference.
+        ...(!writer.registered
+          ? {priceAlertsEnabled: this.deps.read().priceAlertsEnabled}
+          : {}),
+      };
     });
+  }
+
+  private async ensureRegistration(req: AlertRequest) {
+    const registration = await this.refreshDevice(req.key, req);
+    if (!this.current(req)) return;
+    const env = this.deps.environment();
     if (
-      (!change.canCreate && change.enabled === undefined) ||
-      this.deps.environment().context !== key
-    )
-      return;
-    const confirmed = writer.confirmed ?? this.context(key).registration;
-    if (
-      !confirmed?.registered ||
-      confirmed.externalUserId !== this.deps.environment().externalUserId ||
-      (change.enabled !== undefined &&
-        confirmed.priceAlertsEnabled !== change.enabled)
+      !registration?.registered ||
+      registration.externalUserId !== env.externalUserId ||
+      registration.pushEnabled !== env.pushEnabled
     )
       throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED');
   }
@@ -309,13 +303,10 @@ export class PriceAlerts {
     try {
       const loaded = await this.run('loading', async (request, api) => {
         const writer = this.writer(key);
-        const before = writer.confirmed;
+        const before = writer.revision;
         const response: PriceAlertsResponse = await api.list();
         if (!this.current(request)) return;
-        // A registration acknowledged since this read started wins over its stale snapshot.
-        if (writer.confirmed === before)
-          writer.confirmed = response.registration;
-        const registration = writer.confirmed ?? response.registration;
+        const registration = writer.observe(before, response.registration);
         const {alerts} = response;
         const latest = this.deps.read();
         this.deps.write(
@@ -341,7 +332,7 @@ export class PriceAlerts {
     if (!key) return;
     if (pushEnabled !== undefined) {
       try {
-        await this.register(key);
+        await this.refreshDevice(key);
       } catch {
         /* Next device refresh will retry. */
       }
@@ -404,7 +395,7 @@ export class PriceAlerts {
       this.deps.write({...this.deps.read(), priceAlertsEnabled: enabled});
       return;
     }
-    await this.register(key, {enabled});
+    await this.writeRegistration(key, () => ({priceAlertsEnabled: enabled}));
   }
 
   catalogChanged() {
@@ -451,7 +442,7 @@ export class PriceAlerts {
     };
     if (!valid()) return;
     return this.run('saving', async (req, api) => {
-      await this.register(req.key, {canCreate: () => this.current(req)});
+      await this.ensureRegistration(req);
       if (!this.current(req) || !valid()) return;
       const saved = await api.save(
         coin.selector,
