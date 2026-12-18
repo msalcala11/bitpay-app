@@ -1446,3 +1446,59 @@ it.each([
     expect(h.api.save).toHaveBeenCalledTimes(1);
   },
 );
+
+it.each([false, true])(
+  'keeps a failed correction bounded after a direct push opt-out (delayed list: %s)',
+  async delayedList => {
+    const h = harness();
+    h.env = {...h.env, pushEnabled: true};
+    h.register();
+    h.held.set('native:btc', alert());
+    await h.service.sync();
+
+    // The partial opt-out response will be the first local observation of a different device.
+    await h.api.register({brazeDeviceId: otherDevice});
+    const snapshot = await h.api.list();
+    const gate = deferred<typeof snapshot>();
+    if (delayedList) {
+      h.advance();
+      h.api.list.mockReturnValueOnce(gate.promise);
+    }
+    const write = h.api.register.getMockImplementation()!;
+    h.api.register
+      .mockClear()
+      .mockImplementationOnce(write)
+      .mockRejectedValueOnce(
+        new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 429),
+      );
+
+    h.env = {...h.env, pushEnabled: false, currency: 'EUR'};
+    const refresh = h.service.sync('preferences');
+    await tick();
+    await tick();
+    expect(h.api.register.mock.calls).toEqual([
+      [{pushEnabled: false}],
+      [{brazeDeviceId: device}],
+    ]);
+    expect(h.context.registration).toMatchObject({pushEnabled: false});
+    gate.resolve(snapshot);
+    await refresh;
+    await tick();
+    await tick();
+
+    // The list completing is part of this same sync. A 429 applies to both endpoints.
+    expect(h.api.register).toHaveBeenCalledTimes(2);
+    expect(h.api.save).not.toHaveBeenCalled();
+    expect(h.held.get('native:btc')?.code).toBe('USD');
+
+    await h.service.sync('preferences');
+    await tick();
+    expect(h.api.register).toHaveBeenCalledTimes(3);
+    expect(h.context.registration).toMatchObject({
+      pushEnabled: false,
+      brazeDeviceId: device,
+    });
+    expect(h.api.save).toHaveBeenCalledTimes(1);
+    expect(h.held.get('native:btc')?.code).toBe('EUR');
+  },
+);

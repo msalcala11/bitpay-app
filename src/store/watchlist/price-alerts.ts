@@ -232,10 +232,10 @@ export class PriceAlerts {
       () => (this.deps.environment().context === key ? prepare() : undefined),
       value => this.publishRegistration(key, value),
     );
-    // A successful write or recovery can belong to a previous account.
-    // Settle the original operation independently of any device repair.
-    if (registration) void this.reconcileDevice(key);
-    return registration;
+    // Acknowledge the write immediately. Keep any correction with this
+    // result so the rest of the sync can use it even after it settles.
+    const repair = registration ? this.reconcileDevice(key) : true;
+    return {registration, repair};
   }
 
   private deviceSettings(key: string) {
@@ -307,7 +307,7 @@ export class PriceAlerts {
         return;
       }
     }
-    const registration = await this.refreshDevice(req.key, req);
+    const registration = (await this.refreshDevice(req.key, req))?.registration;
     if (!this.current(req)) return;
     const env = this.deps.environment();
     if (
@@ -354,14 +354,7 @@ export class PriceAlerts {
       return;
     }
     if (mode === 'preferences' && this.writer(key).canOptOut) {
-      // Publish device changes even if a routine read stalls or fails. Only
-      // currency PUTs need to wait for the newest confirmed rules.
-      if (await this.syncDevice(key))
-        void list.then(async loaded => {
-          if (loaded && (await this.reconcileDevice(key)))
-            return this.updateCurrencies(key);
-        });
-      return;
+      return this.syncPreferences(key, list);
     }
     if ((await list) || this.writer(key).canOptOut)
       await this.preferencesChanged();
@@ -395,40 +388,53 @@ export class PriceAlerts {
     }
   }
 
-  private async syncDevice(key: string) {
+  private async syncPreferences(
+    key: string,
+    list?: Promise<boolean | undefined>,
+  ) {
     const {context, pushEnabled} = this.deps.environment();
-    if (context !== key || pushEnabled === undefined) return false;
+    if (context !== key || pushEnabled === undefined) return;
     const writer = this.writer(key);
+    let result;
     try {
       if (!pushEnabled && writer.needsPushOptOut) {
-        const result = await this.writeRegistration(key, () =>
+        result = await this.writeRegistration(key, () =>
           writer.canOptOut && this.deps.environment().pushEnabled === false
             ? {pushEnabled: false}
             : undefined,
         );
-        const active = this.deps.environment();
-        if (
-          result?.registered &&
-          active.context === key &&
-          result.externalUserId !== active.externalUserId
-        ) {
-          // An account repair is independent of the push opt-out.
-          return false;
-        }
       } else {
-        await this.refreshDevice(key);
+        result = await this.refreshDevice(key);
       }
-      return true;
     } catch {
       // Registration and rule writes share the BWS mutation limiter. Stop
       // this pass on a failed registration, including a 429.
-      return false;
+      return;
     }
+    if (!result?.repair) return;
+    const {registration, repair} = result;
+    const active = this.deps.environment();
+    if (
+      active.context !== key ||
+      (registration && registration.externalUserId !== active.externalUserId)
+    )
+      return;
+
+    if (!list && repair === true) return this.updateCurrencies(key);
+
+    // Only currency writes wait for the list and any repair. A synchronous
+    // true means no repair started, so a late list can still trigger one.
+    const finish = async () => {
+      if (list && !(await list)) return;
+      const ready = repair === true ? this.reconcileDevice(key) : repair;
+      if (await ready) await this.updateCurrencies(key);
+    };
+    void finish();
   }
 
   async preferencesChanged() {
     const key = this.deps.environment().context;
-    if (key && (await this.syncDevice(key))) await this.updateCurrencies(key);
+    if (key) await this.syncPreferences(key);
   }
 
   private async updateCurrencies(key: string) {
