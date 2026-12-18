@@ -6,11 +6,14 @@ import {
 import type {PriceAlertsApi} from '../../api/price-alerts';
 import type {
   PriceAlert,
-  PriceAlertPreferences,
   PriceAlertSelector,
   PriceAlertsResponse,
   PriceAlertThreshold,
 } from '../../api/price-alerts/price-alerts.types';
+import {
+  updateRegistration,
+  updateAlertCurrency,
+} from './price-alerts.preferences';
 import {groupsFor, moveWatchlistGroup} from './watchlist.groups';
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
@@ -254,43 +257,25 @@ export class PriceAlertQueue {
         return;
       }
     }
-    // Only the current SDK can identify this installation. Never reuse the
-    // server's last acknowledged device ID as the target after a restore.
-    const brazeDeviceId = await this.deps.getBrazeDeviceId();
-    if (!this.current(ticket)) {
-      return;
-    }
-    const env = this.deps.environment();
-    if (env.pushEnabled === undefined) {
-      return;
-    }
-    if (!env.externalUserId) {
-      throw new PriceAlertsError('MISSING_BRAZE_ID');
-    }
-    const values: PriceAlertPreferences = {
-      externalUserId: env.externalUserId,
-      brazeDeviceId,
-      priceAlertsEnabled:
-        this.desiredEnabled.get(ticket.key) ??
-        this.deps.read().priceAlertsEnabled,
-      pushEnabled: env.pushEnabled,
-    };
-    const previous = this.context(ticket).registration;
-    const acknowledged = previous?.registered ? previous : undefined;
-    const changes: Partial<PriceAlertPreferences> = {};
-    for (const key of Object.keys(values) as (keyof PriceAlertPreferences)[]) {
-      if (!acknowledged || values[key] !== acknowledged[key]) {
-        Object.assign(changes, {[key]: values[key]});
-      }
-    }
-    if (!Object.keys(changes).length) {
-      return;
-    }
     try {
       const registration = await this.call(ticket, () =>
-        this.deps.api().register(changes),
+        updateRegistration(
+          this.deps.api(),
+          this.context(ticket).registration,
+          this.deps.getBrazeDeviceId,
+          () =>
+            this.current(ticket)
+              ? {
+                  ...this.deps.environment(),
+                  priceAlertsEnabled:
+                    this.desiredEnabled.get(ticket.key) ??
+                    this.deps.read().priceAlertsEnabled,
+                }
+              : undefined,
+        ),
       );
-      this.patch(ticket, () => ({registration, registrationUnknown: false}));
+      if (registration && registration !== this.context(ticket).registration)
+        this.patch(ticket, () => ({registration, registrationUnknown: false}));
     } catch (error) {
       if (priceAlertsError(error).outcomeUnknown) {
         this.patch(ticket, () => ({registrationUnknown: true}));
@@ -558,10 +543,7 @@ export class PriceAlertQueue {
       try {
         const saved = await this.call(
           ticket,
-          () =>
-            this.deps
-              .api()
-              .save(mirrored.alert, mirrored.alert.thresholdPct, code),
+          () => updateAlertCurrency(this.deps.api(), mirrored.alert, code),
           mirrored.alert,
         );
         const latest = this.context(ticket);
