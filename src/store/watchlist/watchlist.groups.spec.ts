@@ -1,4 +1,8 @@
-import {groupWatchlist, moveWatchlistGroup} from './watchlist.groups';
+import {
+  selectWatchlistItems,
+  moveWatchlistItem,
+  addWatchlistItem,
+} from './watchlist.groups';
 import {buildCoinCatalog, selectorKey} from './coins';
 import {initialWatchlistState} from './watchlist.reducer';
 import {SupportedCurrencyOptions} from '../../constants/SupportedCurrencyOptions';
@@ -21,40 +25,37 @@ const a = merged.fromSelector(eth)!,
   b = merged.fromSelector(polygon)!,
   btc = initialWatchlistState.items[0];
 const items = [a, btc, b];
-const alert = (row: typeof a) => ({
-  alert: {
-    ...row.selector,
-    assetKey: row.id,
-    code: 'USD',
-    thresholdPct: 5 as const,
-  },
+it('keeps independent rows in their original order regardless of market changes', () => {
+  const state = {...initialWatchlistState, items};
+  expect(selectWatchlistItems({WATCHLIST: state})).toBe(items);
+  expect(merged.groupKey(a.selector)).toBe(merged.groupKey(b.selector));
+  expect(moveWatchlistItem(state, b.id, 1)?.items).toEqual([a, b, btc]);
+  expect(items).toEqual([a, btc, b]);
 });
-
-it('restores both original positions after a market split without rewriting a saved item', () => {
-  const view = groupWatchlist(items, merged, {[b.id]: alert(b)});
-  expect(view).toEqual([
-    {coin: b, members: [a, b]},
-    {coin: btc, members: [btc]},
-  ]);
-  const split = buildCoinCatalog(SupportedCurrencyOptions, data);
-  expect(groupWatchlist(items, split).map(g => g.coin)).toEqual([a, btc, b]);
-});
-it('keeps two alerted contracts individually accessible in the same market', () => {
-  const view = groupWatchlist(items, merged, {
-    [a.id]: alert(a),
-    [b.id]: alert(b),
-  });
-  expect(view.map(g => g.coin)).toEqual(items);
-  expect(view.every(g => g.members.length === 1)).toBe(true);
-});
-it('reorders the entire visible group and reports visible positions', () => {
-  const move = moveWatchlistGroup(
-    {...initialWatchlistState, items},
-    merged,
-    a.id,
-    1,
-  )!;
+it('reorders a single contract and reports its actual one-based positions', () => {
+  const move = moveWatchlistItem({...initialWatchlistState, items}, a.id, 1)!;
   expect(move.items).toEqual([btc, a, b]);
   expect(move.event).toMatchObject({from_position: 1, to_position: 2});
-  expect(items).toEqual([a, btc, b]);
+});
+it('prevents a new duplicate addition to a confirmed market', () => {
+  expect(() =>
+    addWatchlistItem({...initialWatchlistState, items: [a]}, merged, b),
+  ).toThrow();
+  expect(
+    addWatchlistItem({...initialWatchlistState, items: [a]}, merged, a),
+  ).toBeUndefined();
+});
+
+it('never frees a slot when two separately saved contracts start sharing a market', () => {
+  const extra = Array.from({length: 19}, (_, i) => ({
+    ...btc,
+    id: 'coin:test' + i,
+    selector: {coin: 'test' + i},
+  }));
+  const state = {
+    ...initialWatchlistState,
+    items: [a, b, ...extra.slice(0, 18)],
+  };
+  expect(() => addWatchlistItem(state, merged, extra[18])).toThrow();
+  expect(state.items).toHaveLength(20);
 });

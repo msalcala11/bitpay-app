@@ -1,6 +1,6 @@
 import axios from 'axios';
 import {cachedAssetMetadata, fetchAssetMetadata} from './asset-metadata';
-import {groupWatchlist, addWatchlistItem} from './watchlist.groups';
+import {addWatchlistItem} from './watchlist.groups';
 import {PriceAlerts} from './price-alerts';
 import {
   initialWatchlistState,
@@ -399,8 +399,9 @@ describe('reconciling watched contracts against cached markets', () => {
     try {
       get.mockResolvedValueOnce(native(10));
       await next.loadCoinMarkets();
-      const grouped = groupWatchlist(restored.items, next.getCoinCatalog());
-      expect(grouped).toHaveLength(1);
+      expect(next.getCoinCatalog().groupKey(ethereum)).toBe(
+        next.getCoinCatalog().groupKey(polygon),
+      );
       expect(restored.items).toEqual(saved);
       expect(restored.items.every(item => !('marketVersion' in item))).toBe(
         true,
@@ -409,9 +410,10 @@ describe('reconciling watched contracts against cached markets', () => {
       const newer = restart();
       get.mockResolvedValueOnce(native(20));
       await newer.loadCoinMarkets();
-      expect(
-        groupWatchlist(restored.items, newer.getCoinCatalog()),
-      ).toHaveLength(2);
+      expect(newer.getCoinCatalog().groupKey(ethereum)).not.toBe(
+        newer.getCoinCatalog().groupKey(polygon),
+      );
+      expect(restored.items).toEqual(saved);
     } finally {
       stop();
     }
@@ -504,7 +506,7 @@ describe('reconciling watched contracts against cached markets', () => {
     expect(session.getCoinCatalog()).toBe(catalog);
     expect(changed).toHaveBeenCalledTimes(1);
     expect(restored.items).toEqual(saved);
-    expect(groupWatchlist(restored.items, catalog)).toHaveLength(1);
+    expect(restored.items).toHaveLength(2);
   });
 
   it('retains contracts added before a newer market split arrives and fails to persist', async () => {
@@ -568,5 +570,18 @@ describe('reconciling watched contracts against cached markets', () => {
     } finally {
       stop();
     }
+  });
+
+  it('does not delete another saved contract when an old native probe agrees with a stale disk snapshot', async () => {
+    const saved = await saveWithFailedCacheWrite(restart());
+    const session = restart();
+    const restored = watchlist(session, saved);
+    get.mockResolvedValueOnce(native(10));
+    await session.loadCoinMarkets();
+    await restored.service.sync();
+    const [first] = restored.items;
+    expect(first.selector).toEqual(ethereum);
+    await restored.service.remove(first);
+    expect(restored.items.map(item => item.selector)).toEqual([polygon]);
   });
 });

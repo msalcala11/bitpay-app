@@ -1,6 +1,11 @@
 import React from 'react';
+import {Text as OptionText} from 'react-native';
 import {act, fireEvent, render} from '@testing-library/react-native';
 import PriceAlertSheet from './PriceAlertSheet';
+import {
+  WatchlistHeaderActions,
+  useWatchlistWalletOptions,
+} from './WatchlistAssetActions';
 import {buildCoinCatalog, findWatchlistRow} from '../../store/watchlist/coins';
 import {
   openPriceAlert,
@@ -81,6 +86,8 @@ jest.mock('../../api/price-alerts', () => ({
 }));
 jest.mock('../../store/watchlist/coin-registry', () => ({
   getCoinCatalog: () => mockCatalog,
+  subscribeCoinCatalog: () => () => {},
+  loadCoinMarkets: jest.fn(),
 }));
 
 const ethereum = {
@@ -226,16 +233,14 @@ it('does not apply a Turn Off confirmation to a replacement alert', async () => 
     await service.sync();
   });
   view.rerender(<PriceAlertSheet />);
-  expect(mockState.WATCHLIST.alertSheet?.coin.id).toEqual(eth.id);
-  expect(view.getByLabelText('20%').props.accessibilityState.checked).toBe(
-    true,
-  );
+  expect(mockState.WATCHLIST.alertSheet?.coin.id).toBe(pol.id);
+  expect(view.getByText('Set Price Alert')).toBeTruthy();
   await act(async () => {
     await pendingConfirmation!();
   });
   expect(mockApi.remove).not.toHaveBeenCalled();
   expect(mockState.WATCHLIST.alertSheet?.open).toBe(true);
-  expect(mockState.WATCHLIST.alertSheet?.coin.id).toBe(eth.id);
+  expect(mockState.WATCHLIST.alertSheet?.coin.id).toBe(pol.id);
 });
 
 it('does not submit to the old alias after a market split during a permission wait', async () => {
@@ -363,7 +368,7 @@ it('requires another review if the same contract changes while a confirmation is
   await first();
   expect(mockApi.remove).not.toHaveBeenCalled();
 });
-it('requires an explicit edit if a known alias becomes an existing rule just before Save', async () => {
+it('never opens the other network for editing when a duplicate is discovered just before Save', async () => {
   mockCatalog = catalogFor(false);
   const service = alertsFor(mockDispatch, () => mockState);
   mockApi.list.mockResolvedValueOnce({registration, alerts: [ethAlert]});
@@ -377,11 +382,14 @@ it('requires an explicit edit if a known alias becomes an existing rule just bef
   view.rerender(<PriceAlertSheet />);
   expect(mockApi.save).not.toHaveBeenCalled();
   expect(mockState.WATCHLIST.alertSheet?.open).toBe(true);
-  expect(view.getByLabelText('20%').props.accessibilityState.checked).toBe(
+  expect(mockState.WATCHLIST.alertSheet?.coin.id).toBe(pol.id);
+  expect(view.getByLabelText('10%').props.accessibilityState.checked).toBe(
     true,
   );
+  expect(view.queryByText('Turn Off Price Alert')).toBeNull();
 });
-it('a late device lookup cannot commit a different contract after a market split', async () => {
+it('a late device lookup cannot redirect a Save when a duplicate market is discovered', async () => {
+  mockCatalog = catalogFor(true, 'split');
   const service = alertsFor(mockDispatch, () => mockState);
   mockApi.list.mockResolvedValueOnce({
     registration: {registered: false},
@@ -390,7 +398,7 @@ it('a late device lookup cannot commit a different contract after a market split
   await service.sync();
   mockDispatch(addWatchlistCoin(eth));
   mockDispatch(openPriceAlert(pol, 'PriceChart'));
-  expect(mockState.WATCHLIST.alertSheet?.coin.id).toBe(eth.id);
+  expect(mockState.WATCHLIST.alertSheet?.coin.id).toBe(pol.id);
   const view = render(<PriceAlertSheet />);
   let release!: () => void;
   mockApi.register.mockImplementationOnce(async () => {
@@ -405,7 +413,7 @@ it('a late device lookup cannot commit a different contract after a market split
     fireEvent.press(view.getByText('Save Price Alert'));
   });
   expect(mockApi.register).toHaveBeenCalledTimes(1);
-  mockCatalog = catalogFor(true, 'split');
+  mockCatalog = catalogFor(true);
   await act(async () => {
     release();
   });
@@ -449,3 +457,90 @@ it('keeps an alerted asset after an offline swipe and never records a successful
   expect(mockApi.remove).toHaveBeenCalledTimes(1);
   expect(Analytics.track).not.toHaveBeenCalled();
 });
+
+function PolygonWalletOptions() {
+  const options = useWatchlistWalletOptions({
+    ...polygon,
+    currencyAbbreviation: 'usdc',
+    network: 'livenet',
+  });
+  return (
+    <>
+      {options.map(option => (
+        <OptionText key={option.title} onPress={option.onPress}>
+          {option.title}
+        </OptionText>
+      ))}
+    </>
+  );
+}
+
+it.each(['chart', 'wallet'])(
+  'removes only the selected contract from the %s when two saved contracts share a market',
+  async screen => {
+    const service = alertsFor(mockDispatch, () => mockState);
+    mockApi.list.mockResolvedValueOnce({
+      registration,
+      alerts: [ethAlert, polAlert],
+    });
+    mockApi.remove.mockResolvedValueOnce({disabled: true});
+    await service.sync();
+    const asset = {
+      ...polygon,
+      currencyAbbreviation: 'usdc',
+      network: 'livenet',
+    };
+    if (screen === 'chart') {
+      const view = render(<WatchlistHeaderActions asset={asset} />);
+      fireEvent.press(view.getAllByRole('button')[0]);
+    } else {
+      const view = render(<PolygonWalletOptions />);
+      fireEvent.press(view.getByText('Remove from Watchlist'));
+    }
+    expect(confirmTurnOff).toBeDefined();
+    await act(async () => {
+      await confirmTurnOff!();
+    });
+    expect(mockApi.remove).toHaveBeenCalledTimes(1);
+    expect(mockApi.remove).toHaveBeenCalledWith(polAlert);
+    expect(mockState.WATCHLIST.items.some(item => item.id === eth.id)).toBe(
+      true,
+    );
+    expect(mockState.WATCHLIST.items.some(item => item.id === pol.id)).toBe(
+      false,
+    );
+  },
+);
+
+it('does not show remove or edit for a different network on the same market', async () => {
+  const service = alertsFor(mockDispatch, () => mockState);
+  mockApi.list.mockResolvedValueOnce({registration, alerts: [ethAlert]});
+  await service.sync();
+  const view = render(<PolygonWalletOptions />);
+  expect(view.getByText('Add to Watchlist')).toBeTruthy();
+  fireEvent.press(view.getByText('Set Price Alert'));
+  expect(mockState.WATCHLIST.alertSheet).toMatchObject({
+    coin: {id: pol.id},
+    isEdit: false,
+  });
+  expect(mockApi.remove).not.toHaveBeenCalled();
+});
+
+it.each(['Watchlist', 'HomeRoot'] as const)(
+  'removes only the swiped %s contract when assets share a market',
+  async context => {
+    const service = alertsFor(mockDispatch, () => mockState);
+    mockApi.list.mockResolvedValueOnce({
+      registration,
+      alerts: [ethAlert, polAlert],
+    });
+    mockApi.remove.mockResolvedValueOnce({disabled: true});
+    await service.sync();
+    await mockDispatch(removeCoinFromUi(eth, context));
+    expect(mockApi.remove).toHaveBeenCalledTimes(1);
+    expect(mockApi.remove).toHaveBeenCalledWith(ethAlert);
+    expect(mockState.WATCHLIST.items.some(item => item.id === pol.id)).toBe(
+      true,
+    );
+  },
+);

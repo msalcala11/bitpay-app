@@ -46,7 +46,6 @@ export const useWatchlistCoin = (asset: WatchlistAsset) => {
   const requested = catalog.match(asset);
   return {
     coin: row || requested,
-    requested,
     watching: !!row,
     asset: catalog.resolveAsset(asset),
   };
@@ -86,7 +85,7 @@ export const WatchlistIcon = ({
   );
 };
 export const WatchlistHeaderActions = ({asset}: {asset: WatchlistAsset}) => {
-  const {coin, watching, requested} = useWatchlistCoin(asset);
+  const {coin, watching} = useWatchlistCoin(asset);
   const {t} = useTranslation();
   const theme = useTheme();
   const dispatch = useAppDispatch();
@@ -151,10 +150,7 @@ export const WatchlistHeaderActions = ({asset}: {asset: WatchlistAsset}) => {
             alert
               ? t('Price alert on for {{coin}}', {coin: coin.name})
               : t('Set price alert for {{coin}}', {coin: coin.name}),
-            () =>
-              dispatch(
-                openPriceAlert(watchlistCoin(requested ?? coin), 'PriceChart'),
-              ),
+            () => dispatch(openPriceAlert(watchlistCoin(coin), 'PriceChart')),
           )
         : null}
     </View>
@@ -162,7 +158,7 @@ export const WatchlistHeaderActions = ({asset}: {asset: WatchlistAsset}) => {
 };
 
 export const useWatchlistWalletOptions = (asset: WatchlistAsset): Option[] => {
-  const {coin, watching, requested} = useWatchlistCoin(asset);
+  const {coin, watching} = useWatchlistCoin(asset);
   const {t} = useTranslation();
   const dispatch = useAppDispatch();
   const alert = useAppSelector(
@@ -194,12 +190,7 @@ export const useWatchlistWalletOptions = (asset: WatchlistAsset): Option[] => {
             title: alert ? t('Edit Price Alert') : t('Set Price Alert'),
             description: t('Get notified when the price moves.'),
             onPress: () =>
-              dispatch(
-                openPriceAlert(
-                  watchlistCoin(requested ?? coin),
-                  'WalletDetails',
-                ),
-              ),
+              dispatch(openPriceAlert(watchlistCoin(coin), 'WalletDetails')),
           },
         ]
       : []),

@@ -9,7 +9,6 @@ import type {
   PriceAlertsResponse,
 } from '../../api/price-alerts/price-alerts.types';
 import {reviewSheet} from './alert-form';
-import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {
   alertCurrency,
   selectorKey,
@@ -17,7 +16,7 @@ import {
   watchlistCoin,
   type CoinCatalog,
 } from './coins';
-import {groupsFor, removalMembers} from './watchlist.groups';
+import {checkWatchlistCapacity} from './watchlist.groups';
 import {
   RegistrationWriter,
   type RegistrationChange,
@@ -76,14 +75,11 @@ function applyRules(
     }
     alerts[id] = {alert: rule};
   }
-  return reviewSheet(
-    {
-      ...state,
-      items,
-      contexts: {...state.contexts, [key]: {...context, alerts, unresolved}},
-    },
-    catalog,
-  );
+  return reviewSheet({
+    ...state,
+    items,
+    contexts: {...state.contexts, [key]: {...context, alerts, unresolved}},
+  });
 }
 
 export class PriceAlerts {
@@ -430,17 +426,13 @@ export class PriceAlerts {
           !current.alertSheet.open
         )
           return false;
-        const reviewed = reviewSheet(current, this.deps.catalog());
+        const reviewed = reviewSheet(current);
         if (reviewed !== current) {
           this.deps.write(reviewed);
           return false;
         }
       }
-      if (
-        !current.items.some(item => item.id === coin.id) &&
-        groupsFor(current, this.deps.catalog()).length >= WATCHLIST_MAX_ASSETS
-      )
-        throw new PriceAlertsError('WATCHLIST_FULL');
+      checkWatchlistCapacity(current.items, this.deps.catalog(), coin);
       return true;
     };
     if (!valid()) return;
@@ -486,18 +478,8 @@ export class PriceAlerts {
       key = this.deps.environment().context;
     const context = key && this.context(key);
     const alert = context ? context.alerts[coin.id]?.alert : undefined;
-    const members = removalMembers(state, this.deps.catalog(), coin.id);
-    const remaining = () => {
-      const current = this.deps.read();
-      const stillGrouped = removalMembers(
-        current,
-        this.deps.catalog(),
-        coin.id,
-      );
-      return current.items.filter(
-        item => !(members.includes(item.id) && stillGrouped.includes(item.id)),
-      );
-    };
+    const remaining = () =>
+      this.deps.read().items.filter(item => item.id !== coin.id);
     if (!alert) {
       if (!removeRow) return;
       if (

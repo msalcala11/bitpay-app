@@ -1,99 +1,38 @@
-import {createSelector} from 'reselect';
 import type {RootState} from '..';
-import {getCoinCatalog} from './coin-registry';
-import {findWatchlistRow, watchlistCoin, type CoinCatalog} from './coins';
+import type {CoinCatalog} from './coins';
+import {watchlistCoin} from './coins';
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {PriceAlertsError} from '../../api/price-alerts';
-import type {
-  AlertContextState,
-  WatchlistCoin,
-  WatchlistState,
-} from './watchlist.models';
+import type {WatchlistCoin, WatchlistState} from './watchlist.models';
 
-type Group = {coin: WatchlistCoin; members: WatchlistCoin[]};
+// Market changes never alter the user's list, its order or its capacity.
+export const selectWatchlistItems = (state: Pick<RootState, 'WATCHLIST'>) =>
+  state.WATCHLIST.items;
 
-// A market is a view of the user's ordered contracts. A provider merge or split
-// must never rewrite membership. Each existing alert stays individually editable.
-export function groupWatchlist(
+// Only use a confirmed market to avoid adding a second representation.
+// Never substitute this match as the target of a user action.
+export function watchedEquivalent(
   items: WatchlistCoin[],
   catalog: CoinCatalog,
-  alerts?: AlertContextState['alerts'],
+  coin: WatchlistCoin,
 ) {
-  const groups: Group[] = [];
-  const first = new Map<string, Group>();
-  for (const item of items) {
-    const key = catalog.groupKey(item.selector);
-    const group = first.get(key);
-    if (!group || (alerts?.[item.id] && alerts[group.coin.id])) {
-      const entry = {coin: item, members: [item]};
-      groups.push(entry);
-      if (!group) first.set(key, entry);
-    } else {
-      group.members.push(item);
-      if (alerts?.[item.id]) group.coin = item;
-    }
-  }
-  return groups;
+  if (!catalog.isMetadataConfirmed() || items.some(item => item.id === coin.id))
+    return;
+  const key = catalog.groupKey(coin.selector);
+  return items.find(item => catalog.groupKey(item.selector) === key);
 }
 
-export const groupsFor = (
-  state: WatchlistState,
+export function checkWatchlistCapacity(
+  items: WatchlistCoin[],
   catalog: CoinCatalog,
-  key = state.activeContext,
-) =>
-  groupWatchlist(
-    state.items,
-    catalog,
-    key ? state.contexts[key]?.alerts : undefined,
-  );
-
-export const selectWatchlistItems = createSelector(
-  (state: RootState) => state.WATCHLIST.items,
-  ({WATCHLIST}: RootState) =>
-    WATCHLIST.activeContext
-      ? WATCHLIST.contexts[WATCHLIST.activeContext]?.alerts
-      : undefined,
-  () => getCoinCatalog(),
-  (items, alerts, catalog) =>
-    items.length < 2
-      ? items
-      : groupWatchlist(items, catalog, alerts).map(group => group.coin),
-);
-
-// Only an explicit removal can delete a group. Never use a stale alias to
-// remove another contract or expand a removal while DELETE is in flight.
-export function removalMembers(
-  state: WatchlistState,
-  catalog: CoinCatalog,
-  id: string,
+  coin: WatchlistCoin,
 ) {
-  if (!catalog.isMetadataConfirmed()) return [id];
-  const group = groupsFor(state, catalog).find(row => row.coin.id === id);
-  return group?.members.map(item => item.id) ?? [id];
+  if (items.some(item => item.id === coin.id)) return;
+  if (items.length >= WATCHLIST_MAX_ASSETS)
+    throw new PriceAlertsError('WATCHLIST_FULL');
+  if (watchedEquivalent(items, catalog, coin))
+    throw new PriceAlertsError('WATCHLIST_DUPLICATE');
 }
-
-export const moveWatchlistGroup = (
-  state: WatchlistState,
-  catalog: CoinCatalog,
-  id: string,
-  to: number,
-) => {
-  const groups = groupsFor(state, catalog);
-  const from = groups.findIndex(group => group.coin.id === id);
-  const target = Math.max(0, Math.min(to, groups.length - 1));
-  if (from < 0 || from === target) return;
-  const [moved] = groups.splice(from, 1);
-  groups.splice(target, 0, moved);
-  return {
-    items: groups.flatMap(group => group.members),
-    event: {
-      coin: moved.coin.symbol.toLowerCase(),
-      from_position: from + 1,
-      to_position: target + 1,
-      moved_into_top_5: from >= 5 && target < 5,
-    },
-  };
-};
 
 export function addWatchlistItem(
   state: WatchlistState,
@@ -102,15 +41,32 @@ export function addWatchlistItem(
 ) {
   if (
     state.request?.status === 'saving' ||
-    state.request?.status === 'deleting'
+    state.request?.status === 'deleting' ||
+    state.items.some(item => item.id === coin.id)
   )
     return;
-  if (
-    state.items.some(item => item.id === coin.id) ||
-    findWatchlistRow(catalog, state.items, coin.selector)
-  )
-    return;
-  if (groupsFor(state, catalog).length >= WATCHLIST_MAX_ASSETS)
-    throw new PriceAlertsError('WATCHLIST_FULL');
+  checkWatchlistCapacity(state.items, catalog, coin);
   return [...state.items, watchlistCoin(coin)];
+}
+
+export function moveWatchlistItem(
+  state: WatchlistState,
+  id: string,
+  to: number,
+) {
+  const items = [...state.items];
+  const from = items.findIndex(item => item.id === id);
+  const target = Math.max(0, Math.min(to, items.length - 1));
+  if (from < 0 || target === from) return;
+  const [item] = items.splice(from, 1);
+  items.splice(target, 0, item);
+  return {
+    items,
+    event: {
+      coin: item.symbol.toLowerCase(),
+      from_position: from + 1,
+      to_position: target + 1,
+      moved_into_top_5: from >= 5 && target < 5,
+    },
+  };
 }

@@ -1,5 +1,6 @@
 import {
   coinSymbol,
+  contractLabel,
   selectorKey,
   type CoinCatalog,
 } from '../../store/watchlist/coins';
@@ -13,14 +14,9 @@ const BROWSE_PRIORITY_COUNT = 20;
 
 const normalize = (text: string) => text.toLowerCase().replace(/\s+/g, '');
 
-const labelFor = ({symbol, selector}: WatchlistCoin, ambiguous: boolean) => {
-  if (!ambiguous || 'coin' in selector) return symbol;
-  const {chain, tokenAddress} = selector;
-  const address =
-    tokenAddress.length > 12
-      ? `${tokenAddress.slice(0, 6)}…${tokenAddress.slice(-4)}`
-      : tokenAddress;
-  return `${symbol} · ${chain.toUpperCase()} · ${address}`;
+const labelFor = (coin: WatchlistCoin, ambiguous: boolean) => {
+  const detail = ambiguous && contractLabel(coin);
+  return detail ? coin.symbol + ' · ' + detail : coin.symbol;
 };
 
 const buildIndex = (catalog: CoinCatalog) => {

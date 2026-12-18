@@ -11,6 +11,7 @@ import type {
   WatchlistCoin,
   WatchlistState,
 } from '../../store/watchlist/watchlist.models';
+import {contractLabel} from '../../store/watchlist/coins';
 import {getCoinCatalog} from '../../store/watchlist/coin-registry';
 import {
   bindAlertSheet,
@@ -18,7 +19,7 @@ import {
   sameRule,
 } from '../../store/watchlist/alert-form';
 import {
-  removalMembers,
+  watchedEquivalent,
   selectWatchlistItems,
 } from '../../store/watchlist/watchlist.groups';
 import {updateWatchlist} from '../../store/watchlist/watchlist.reducer';
@@ -70,6 +71,32 @@ export const canAddWatchlistCoin =
     }
     return true;
   };
+const assetName = (coin: WatchlistCoin) => {
+  const label = contractLabel(coin);
+  return label ? coin.name + ' (' + label + ')' : coin.name;
+};
+
+export const showWatchedEquivalent =
+  (coin: WatchlistCoin): Effect =>
+  (dispatch, getState) => {
+    const existing = watchedEquivalent(
+      getState().WATCHLIST.items,
+      getCoinCatalog(),
+      coin,
+    );
+    if (existing)
+      dispatch(
+        showBottomNotificationModal({
+          type: 'info',
+          title: t('On Watchlist'),
+          message: assetName(existing),
+          modalLibrary: 'bottom-sheet',
+          enableBackdropDismiss: true,
+          actions: [{text: t('OK'), primary: true, action: () => {}}],
+        }),
+      );
+  };
+
 export const addCoinFromUi =
   (
     coin: WatchlistCoin,
@@ -96,10 +123,13 @@ export const addCoinFromUi =
         );
       }
       return added;
-    } catch {
-      dispatch(
-        showWatchlistFull(context === 'GlobalSelect' ? 'Watchlist' : context),
-      );
+    } catch (error) {
+      if ((error as {code?: string}).code === 'WATCHLIST_DUPLICATE')
+        dispatch(showWatchedEquivalent(coin));
+      else
+        dispatch(
+          showWatchlistFull(context === 'GlobalSelect' ? 'Watchlist' : context),
+        );
       return false;
     }
   };
@@ -108,19 +138,16 @@ export const confirmRemoveWatchlistCoin =
   (dispatch, getState) => {
     const state = getState();
     const expected = selectAlertContext(state)?.alerts[coin.id]?.alert;
-    const members = (watchlist: WatchlistState) =>
-      removalMembers(watchlist, getCoinCatalog(), coin.id);
-    const original = members(state.WATCHLIST);
     dispatch(
       showBottomNotificationModal({
         type: 'warning',
         title: t('Remove from watchlist?'),
         message: expected
           ? t('{{coin}} and its price alert will be removed.', {
-              coin: coin.name,
+              coin: assetName(coin),
             })
           : t('{{coin}} will be removed from your watchlist.', {
-              coin: coin.name,
+              coin: assetName(coin),
             }),
         modalLibrary: 'bottom-sheet',
         enableBackdropDismiss: true,
@@ -130,16 +157,13 @@ export const confirmRemoveWatchlistCoin =
             primary: true,
             action: () => {
               const current = getState();
-              const next = members(current.WATCHLIST);
               if (
                 current.WATCHLIST.activeContext !==
                   state.WATCHLIST.activeContext ||
                 !sameRule(
                   expected,
                   selectAlertContext(current)?.alerts[coin.id]?.alert,
-                ) ||
-                original.length !== next.length ||
-                original.some(id => !next.includes(id))
+                )
               )
                 return;
               return dispatch(removeCoinFromUi(coin, context));
@@ -190,13 +214,7 @@ export const openPriceAlert =
     dispatch(
       updateWatchlist({
         ...state.WATCHLIST,
-        alertSheet: bindAlertSheet(
-          state.WATCHLIST,
-          getCoinCatalog(),
-          coin,
-          context,
-          afterAdd,
-        ),
+        alertSheet: bindAlertSheet(state.WATCHLIST, coin, context, afterAdd),
       }),
     );
   };
@@ -352,7 +370,7 @@ export const turnOffAlertFromUi =
       sheet.identity !== state.activeContext
     )
       return false;
-    const reviewed = reviewSheet(state, getCoinCatalog());
+    const reviewed = reviewSheet(state);
     if (reviewed !== state) {
       dispatch(updateWatchlist(reviewed));
       return false;

@@ -42,7 +42,8 @@ it('groups by market across chains while keeping the selected contract as the pe
   expect(chosen.id).toBe('token:matic:0xccc');
   expect(chosen.selector).toEqual(c);
   expect(catalog.coins.map(x => x.selector)).toEqual([a, b]);
-  expect(findWatchlistRow(catalog, [chosen], a)).toBe(chosen);
+  expect(findWatchlistRow(catalog, [chosen], a)).toBeUndefined();
+  expect(findWatchlistRow(catalog, [chosen], c)).toBe(chosen);
   expect(findWatchlistRow(catalog, [chosen], b)).toBeUndefined();
   expect(
     catalog.match({...c, currencyAbbreviation: 'uni-m'})?.selector,

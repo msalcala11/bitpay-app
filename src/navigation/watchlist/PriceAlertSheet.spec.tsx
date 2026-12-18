@@ -90,7 +90,7 @@ beforeEach(() => {
       request: {status: 'ready'},
       permissionAllowed: false,
       alertSheet: {
-        coin: {id: 'coin:btc', name: 'Bitcoin'},
+        coin: {id: 'coin:btc', name: 'Bitcoin', selector: {coin: 'btc'}},
         context: 'Watchlist',
         nonce: 42,
         open: true,
@@ -180,10 +180,6 @@ it('limits the hidden threshold to the first chip and the current sheet', () => 
     true,
   );
   fireEvent(view.getByText('5%'), 'longPress');
-  const catalog = buildCoinCatalog([], {
-    tokenDataByAddress: {},
-    tokenOptionsByAddress: {},
-  });
   const eth = {
     id: 'coin:eth',
     name: 'Ethereum',
@@ -193,7 +189,6 @@ it('limits the hidden threshold to the first chip and the current sheet', () => 
   };
   mockState.WATCHLIST.alertSheet = bindAlertSheet(
     {...mockState.WATCHLIST, items: []},
-    catalog,
     eth,
     'Watchlist',
   );
@@ -204,7 +199,7 @@ it('limits the hidden threshold to the first chip and the current sheet', () => 
   );
 });
 
-it('replaces the draft threshold with the existing alert when a market is confirmed', () => {
+it('preserves the exact contract and draft when another network shares a market', () => {
   let confirmed = false;
   const market = {marketId: 'usd-coin', marketCapUsd: 100, isStableCoin: true};
   const token = {symbol: 'USDC', name: 'USD Coin', decimals: 6};
@@ -237,7 +232,6 @@ it('replaces the draft threshold with the existing alert when a market is confir
   };
   mockState.WATCHLIST.alertSheet = bindAlertSheet(
     mockState.WATCHLIST,
-    catalog,
     polygon,
     'PriceChart',
   );
@@ -266,11 +260,10 @@ it('replaces the draft threshold with the existing alert when a market is confir
   confirmed = true;
   service.catalogChanged();
   view.rerender(<PriceAlertSheet />);
-  expect(view.getByText('Edit Price Alert')).toBeTruthy();
-  expect(view.getByLabelText('20%').props.accessibilityState.checked).toBe(
-    true,
-  );
-  expect(view.getByText('Turn Off Price Alert')).toBeTruthy();
+  expect(view.getByText('Set Price Alert')).toBeTruthy();
+  expect(view.getByLabelText('5%').props.accessibilityState.checked).toBe(true);
+  expect(view.queryByText('Turn Off Price Alert')).toBeNull();
+  expect(mockState.WATCHLIST.alertSheet.coin.id).toBe(polygon.id);
   expect(saveAlertFromUi).not.toHaveBeenCalled();
   fireEvent.press(view.getByText('15%'));
   service.catalogChanged();

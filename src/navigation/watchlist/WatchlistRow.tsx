@@ -24,6 +24,7 @@ import {
   LightBlue,
   Midnight,
 } from '../../styles/colors';
+import {contractLabel} from '../../store/watchlist/coins';
 import {watchlistAsset} from './watchlistRows';
 import {removeCoinFromUi, reorderFromUi} from './watchlistUi.effects';
 import {
@@ -108,9 +109,17 @@ export const WatchlistRow = ({
     state => selectAlertContext(state)?.alerts[coin.id]?.alert.thresholdPct,
   );
   const available = useAppSelector(selectAlertsAvailable);
-  const index = useAppSelector(state =>
-    selectWatchlistItems(state).findIndex(item => item.id === coin.id),
-  );
+  const items = useAppSelector(selectWatchlistItems);
+  const index = items.findIndex(item => item.id === coin.id);
+  const detail =
+    (edit ||
+      items.some(
+        item =>
+          item.id !== coin.id &&
+          (item.symbol === coin.symbol || item.name === coin.name),
+      )) &&
+    contractLabel(coin);
+  const label = detail ? coin.name + ' (' + detail + ')' : coin.name;
   const request = useAppSelector(state => state.WATCHLIST.request);
   const blocked =
     request && !['ready', 'error', 'disabled'].includes(request.status);
@@ -145,7 +154,7 @@ export const WatchlistRow = ({
         <TouchableOpacity
           style={[styles.touch, {marginLeft: -10}]}
           accessibilityRole="button"
-          accessibilityLabel={t('Remove {{coin}}', {coin: coin.name})}
+          accessibilityLabel={t('Remove {{coin}}', {coin: label})}
           disabled={blocked}
           onPress={remove}>
           {deleting ? <ActivityIndicator /> : <Remove width={24} height={24} />}
@@ -157,17 +166,28 @@ export const WatchlistRow = ({
           defaultAltCurrencyIsoCode={code}
           onPress={open}
           badge={
-            !edit && available && threshold ? (
-              <AlertBadge threshold={threshold} />
-            ) : undefined
+            <>
+              {detail ? (
+                <BaseText
+                  style={{
+                    fontSize: 11,
+                    color: theme.dark ? Slate30 : SlateDark,
+                  }}>
+                  {detail}
+                </BaseText>
+              ) : null}
+              {!edit && available && threshold ? (
+                <AlertBadge threshold={threshold} />
+              ) : null}
+            </>
           }
           accessibilityLabel={
             threshold && available
               ? t('{{coin}} exchange rate, price alert at {{threshold}}%', {
-                  coin: coin.name,
+                  coin: label,
                   threshold,
                 })
-              : t('{{coin}} exchange rate', {coin: coin.name})
+              : t('{{coin}} exchange rate', {coin: label})
           }
           accessibilityActions={[
             {name: 'remove', label: t('Remove')},
@@ -201,7 +221,7 @@ export const WatchlistRow = ({
         <TouchableOpacity
           style={[styles.touch, {marginRight: -10}]}
           accessibilityRole="button"
-          accessibilityLabel={t('Reorder {{coin}}', {coin: coin.name})}
+          accessibilityLabel={t('Reorder {{coin}}', {coin: label})}
           onLongPress={onDrag}
           delayLongPress={100}>
           <Hamburger />

@@ -45,12 +45,25 @@ jest.mock('../../components/base/TouchableOpacity', () => ({
 }));
 jest.mock('../tabs/home/components/exchange-rates/ExchangeRateItem', () => ({
   __esModule: true,
-  default: ({onPress}: any) =>
-    require('react').createElement(require('react-native').TouchableOpacity, {
-      testID: 'row',
-      onPress,
-    }),
+  default: ({onPress, badge}: any) =>
+    require('react').createElement(
+      require('react-native').TouchableOpacity,
+      {
+        testID: 'row',
+        onPress,
+      },
+      badge,
+    ),
 }));
+it('identifies token rows in edit mode by network and abbreviated contract', () => {
+  const catalog = buildCoinCatalog(SupportedCurrencyOptions, {
+    tokenOptionsByAddress: {},
+    tokenDataByAddress: {},
+  });
+  const coin = catalog.fromSelector({coin: 'usdc'})!;
+  const view = render(<WatchlistRow coin={coin} row={{} as any} edit />);
+  expect(view.getByText('ETH · 0xa0b8…eb48')).toBeTruthy();
+});
 it('shows the decimal threshold on the alert badge', () => {
   expect(
     render(<AlertBadge threshold={0.1} />).getByText('±0.1%'),

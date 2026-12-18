@@ -30,12 +30,14 @@ import {
   finishPriceAlert,
   showPriceAlertError,
   showWatchlistFull,
+  showWatchedEquivalent,
   saveAlertFromUi,
   turnOffAlertFromUi,
   skipPriceAlert,
 } from './watchlistUi.effects';
 import type {PriceAlertThreshold} from '../../api/price-alerts/price-alerts.types';
 import type {WatchlistState} from '../../store/watchlist/watchlist.models';
+import {contractLabel} from '../../store/watchlist/coins';
 import {syncPriceAlerts} from '../../store/watchlist/watchlist.effects';
 import {showBottomNotificationModal} from '../../store/app/app.actions';
 
@@ -142,6 +144,7 @@ const AlertForm = ({
     alert?.thresholdPct ??
     10;
   const [buttonState, setButtonState] = useState<ButtonState>(null);
+  const detail = contractLabel(sheet.coin);
   const busy = useRef(false);
   const mounted = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -182,7 +185,9 @@ const AlertForm = ({
       }
       busy.current = false;
       setButtonState(null);
-      if ((error as {code?: string}).code === 'WATCHLIST_FULL') {
+      if ((error as {code?: string}).code === 'WATCHLIST_DUPLICATE') {
+        dispatch(showWatchedEquivalent(sheet.coin));
+      } else if ((error as {code?: string}).code === 'WATCHLIST_FULL') {
         dispatch(closePriceAlert(false, sheet.nonce));
         dispatch(showWatchlistFull(sheet.context));
       } else {
@@ -196,7 +201,9 @@ const AlertForm = ({
         type: 'warning',
         title: t('Turn off price alert?'),
         message: t('You won’t get price alerts for {{coin}}.', {
-          coin: sheet.coin.name,
+          coin: detail
+            ? sheet.coin.name + ' (' + detail + ')'
+            : sheet.coin.name,
         }),
         modalLibrary: 'bottom-sheet',
         enableBackdropDismiss: true,
@@ -227,6 +234,11 @@ const AlertForm = ({
         <H5 style={{fontSize: 18, lineHeight: 24, fontWeight: '700'}}>
           {sheet.isEdit ? t('Edit Price Alert') : t('Set Price Alert')}
         </H5>
+        {detail ? (
+          <BaseText>
+            {sheet.coin.symbol} · {detail}
+          </BaseText>
+        ) : null}
         <BaseText
           style={{
             fontSize: 16,

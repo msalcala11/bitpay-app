@@ -1,16 +1,6 @@
 import type {PriceAlert} from '../../api/price-alerts/price-alerts.types';
-import {findWatchlistRow, selectorKey, type CoinCatalog} from './coins';
-import {groupsFor} from './watchlist.groups';
+import {selectorKey} from './coins';
 import type {WatchlistCoin, WatchlistState} from './watchlist.models';
-
-function alertTarget(
-  state: WatchlistState,
-  catalog: CoinCatalog,
-  requested: WatchlistCoin,
-) {
-  const visible = groupsFor(state, catalog).map(group => group.coin);
-  return findWatchlistRow(catalog, visible, requested.selector) ?? requested;
-}
 
 export const sameRule = (a?: PriceAlert, b?: PriceAlert) =>
   a === b ||
@@ -20,23 +10,19 @@ export const sameRule = (a?: PriceAlert, b?: PriceAlert) =>
     a.thresholdPct === b.thresholdPct &&
     a.code === b.code);
 
-// The original asset is kept only for validation. API calls always use the
-// exact contract and rule presented on this particular sheet.
+// An open sheet stays on its original contract even when market metadata changes.
 let nextSheet = 0;
 type Sheet = NonNullable<WatchlistState['alertSheet']>;
 export function bindAlertSheet(
   state: WatchlistState,
-  catalog: CoinCatalog,
-  requested: WatchlistCoin,
+  coin: WatchlistCoin,
   context: Sheet['context'],
   afterAdd = false,
 ): Sheet {
-  const coin = alertTarget(state, catalog, requested);
   const expected = state.activeContext
     ? state.contexts[state.activeContext]?.alerts[coin.id]?.alert
     : undefined;
   return {
-    requested,
     coin,
     identity: state.activeContext,
     expected,
@@ -48,19 +34,12 @@ export function bindAlertSheet(
   };
 }
 
-export function reviewSheet(state: WatchlistState, catalog: CoinCatalog) {
+export function reviewSheet(state: WatchlistState) {
   const sheet = state.alertSheet;
   if (!sheet?.open || sheet.saved) return state;
-  const next = bindAlertSheet(
-    state,
-    catalog,
-    sheet.requested,
-    sheet.context,
-    sheet.afterAdd,
-  );
+  const next = bindAlertSheet(state, sheet.coin, sheet.context, sheet.afterAdd);
   if (
     next.identity === sheet.identity &&
-    next.coin.id === sheet.coin.id &&
     sameRule(next.expected, sheet.expected)
   )
     return state;

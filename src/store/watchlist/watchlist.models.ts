@@ -55,7 +55,6 @@ export interface WatchlistState {
   permissionAllowed: boolean | undefined;
   alertSheet?: {
     coin: WatchlistCoin;
-    requested: WatchlistCoin;
     identity?: string;
     expected?: PriceAlert;
     draftThreshold?: PriceAlertThreshold;

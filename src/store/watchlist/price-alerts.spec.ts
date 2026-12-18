@@ -1,5 +1,5 @@
 import {bindAlertSheet} from './alert-form';
-import {addWatchlistItem, moveWatchlistGroup} from './watchlist.groups';
+import {addWatchlistItem, moveWatchlistItem} from './watchlist.groups';
 import {WATCHLIST_MAX_ASSETS} from '../../constants/watchlist';
 import {PriceAlerts, AlertEnvironment} from './price-alerts';
 import {PriceAlertsError} from '../../api/price-alerts';
@@ -179,7 +179,7 @@ it('uses defaults, adds at the bottom, refuses over-limit adds and reorders with
   );
   h.add(usdc);
   expect(h.state.items.at(-1)?.id).toBe(usdc.id);
-  expect(moveWatchlistGroup(h.state, catalog, usdc.id, 0)?.event).toEqual({
+  expect(moveWatchlistItem(h.state, usdc.id, 0)?.event).toEqual({
     coin: 'usdc',
     from_position: 9,
     to_position: 1,
@@ -551,13 +551,13 @@ it('preserves remaining contracts when a confirmed group splits during DELETE', 
   expect(h.state.items.some(item => item.id === usdc.id)).toBe(true);
 });
 it.each([true, false])(
-  'only includes an alias in an explicit group removal when confirmed (%s)',
+  'removes only the selected watched contract (metadata confirmed: %s)',
   async confirmed => {
     const h = await ready();
     h.state = {...h.state, items: [usdc, pol]};
     h.setCatalog({...catalog, isMetadataConfirmed: () => confirmed});
     await h.service.remove(usdc);
-    expect(h.state.items).toEqual(confirmed ? [] : [pol]);
+    expect(h.state.items).toEqual([pol]);
     expect(h.api.remove).not.toHaveBeenCalled();
   },
 );
@@ -613,16 +613,20 @@ it('does not write to an alias if the metadata changes while an alert is being r
     tokenOptionsByAddress: {},
     tokenDataByAddress: {},
   });
-  const sheet = bindAlertSheet(h.state, catalog, pol, 'PriceChart');
+  h.setCatalog(split);
+  h.add(pol);
+  h.setCatalog(catalog);
+  const sheet = bindAlertSheet(h.state, pol, 'PriceChart');
   h.state = {...h.state, alertSheet: {...sheet, draftThreshold: 15}};
   const gate = deferred<string>();
   h.getBrazeDeviceId.mockReturnValueOnce(gate.promise);
   const saving = h.service.save(sheet.coin, 15);
-  expect(sheet.coin.id).toBe(usdc.id);
+  expect(sheet.coin.id).toBe(pol.id);
   h.setCatalog(split);
   gate.resolve(device);
   await saving;
-  expect(h.api.save).not.toHaveBeenCalled();
+  expect(h.api.save).toHaveBeenCalledWith(polygonUsdc, 15, 'USD');
+  expect(h.held.has(usdc.id)).toBe(false);
   expect(h.state.alertSheet).toMatchObject({
     coin: {id: pol.id},
     open: true,
@@ -791,4 +795,30 @@ it('allows an explicit opt-out while a delete is active without changing its res
   await removing;
   expect(h.context.registration).toMatchObject({priceAlertsEnabled: false});
   expect(h.context.alerts[btc.id]).toBeUndefined();
+});
+
+it('keeps an unalerted sibling in the same market after an explicit DELETE', async () => {
+  const h = await ready();
+  h.state = {...h.state, items: [usdc, pol]};
+  await h.service.save(usdc, 10);
+  await h.service.remove(usdc);
+  expect(h.state.items).toEqual([pol]);
+  expect(h.api.remove).toHaveBeenCalledTimes(1);
+  expect(h.api.remove.mock.calls[0][0]).toMatchObject(usdc.selector);
+});
+it('applies the limit to saved assets for new alerts even when two rows share a market', async () => {
+  const h = await ready();
+  const extra = Array.from({length: WATCHLIST_MAX_ASSETS - 2}, (_, i) => ({
+    ...btc,
+    id: 'coin:test' + i,
+    selector: {coin: 'test' + i},
+  }));
+  h.state = {...h.state, items: [usdc, pol, ...extra]};
+  await expect(h.service.save(btc, 10)).rejects.toMatchObject({
+    code: 'WATCHLIST_FULL',
+  });
+  expect(h.api.register).not.toHaveBeenCalled();
+  expect(h.api.save).not.toHaveBeenCalled();
+  await h.service.save(pol, 20);
+  expect(h.api.save).toHaveBeenCalledWith(polygonUsdc, 20, 'USD');
 });
