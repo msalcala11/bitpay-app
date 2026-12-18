@@ -68,7 +68,6 @@ export const useWatchlistLifecycle = () => {
         APP.brazeEid,
         APP.notificationsAccepted,
         WATCHLIST.permissionAllowed,
-        WATCHLIST.priceAlertsEnabled,
         APP.defaultAltCurrency.isoCode,
       ]);
       const eid =

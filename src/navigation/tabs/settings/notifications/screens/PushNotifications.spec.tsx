@@ -7,7 +7,10 @@ import {showNotificationsDisabled} from '../notificationPermission';
 
 const mockState = {
   APP: {notificationsAccepted: false},
-  WATCHLIST: {priceAlertsEnabled: true},
+  WATCHLIST: {
+    priceAlertsEnabled: true,
+    request: undefined as {status: string} | undefined,
+  },
 };
 const mockDispatch = jest.fn(action => action);
 jest.mock('../../../../../utils/hooks', () => ({
@@ -19,6 +22,7 @@ jest.mock('../../../../../store/app/app.selectors', () => ({
 }));
 jest.mock('../../../../../store/watchlist/watchlist.selectors', () => ({
   selectAlertsAvailable: () => true,
+  selectAlertContext: () => ({registration: {registered: true}}),
 }));
 jest.mock('../../../../../store/watchlist/watchlist.effects', () => ({}));
 jest.mock('../../../../../store/app', () => ({
@@ -35,7 +39,9 @@ jest.mock('../../../../../store/analytics/analytics.effects', () => ({
 jest.mock('../notificationPermission', () => ({
   showNotificationsDisabled: jest.fn(),
 }));
-jest.mock('../../../../watchlist/watchlistUi.effects', () => ({}));
+jest.mock('../../../../watchlist/watchlistUi.effects', () => ({
+  changePriceAlertsFromUi: jest.fn(() => ({type: 'TOGGLE'})),
+}));
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({t: (s: string) => s}),
 }));
@@ -57,6 +63,7 @@ jest.mock('@components/base/TouchableOpacity', () => ({
 beforeEach(() => {
   jest.clearAllMocks();
   mockState.APP.notificationsAccepted = false;
+  mockState.WATCHLIST.request = undefined;
   jest
     .mocked(AppEffects.checkNotificationsPermissions)
     .mockResolvedValue(false);
@@ -106,5 +113,21 @@ it.each([true, false])(
     await press();
     expect(Analytics.track).not.toHaveBeenCalled();
     expect(AppEffects.setNotifications).toHaveBeenCalledWith(!enabled);
+  },
+);
+
+it.each(['loading', 'saving'])(
+  'allows existing users to opt out during %s',
+  async status => {
+    mockState.APP.notificationsAccepted = true;
+    mockState.WATCHLIST.request = {status};
+    const screen = render(<PushNotifications />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Price Alerts'));
+    });
+    const {
+      changePriceAlertsFromUi,
+    } = require('../../../../watchlist/watchlistUi.effects');
+    expect(changePriceAlertsFromUi).toHaveBeenCalledWith(false);
   },
 );

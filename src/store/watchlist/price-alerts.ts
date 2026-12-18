@@ -239,7 +239,7 @@ export class PriceAlerts {
 
   private async refreshDevice(key: string, request?: AlertRequest) {
     const writer = this.writer(key);
-    const device = await this.deps.getBrazeDeviceId();
+    await writer.readDevice(this.deps.getBrazeDeviceId);
     if (this.deps.environment().context !== key) return;
     return this.writeRegistration(key, () => {
       if (request && !this.current(request)) return;
@@ -249,7 +249,7 @@ export class PriceAlerts {
       if (!externalUserId) throw new PriceAlertsError('MISSING_BRAZE_ID');
       return {
         externalUserId,
-        brazeDeviceId: device,
+        brazeDeviceId: writer.deviceId,
         pushEnabled,
         // Only initial creation or a user toggle may set the alert preference.
         ...(!writer.registered
@@ -266,6 +266,7 @@ export class PriceAlerts {
     if (
       !registration?.registered ||
       registration.externalUserId !== env.externalUserId ||
+      registration.brazeDeviceId !== this.writer(req.key).deviceId ||
       registration.pushEnabled !== env.pushEnabled
     )
       throw new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED');
@@ -300,8 +301,27 @@ export class PriceAlerts {
         return;
       }
     }
+    const list = this.loadRules(key);
+    if (mode === 'recover') {
+      await list;
+      return;
+    }
+    if (mode === 'preferences' && this.writer(key).canOptOut) {
+      // Publish device changes even if a routine read stalls or fails. Only
+      // currency PUTs need to wait for the newest confirmed rules.
+      if (await this.syncDevice(key))
+        void list.then(loaded => {
+          if (loaded) return this.updateCurrencies(key);
+        });
+      return;
+    }
+    if ((await list) || this.writer(key).canOptOut)
+      await this.preferencesChanged();
+  }
+
+  private async loadRules(key: string) {
     try {
-      const loaded = await this.run('loading', async (request, api) => {
+      return await this.run('loading', async (request, api) => {
         const writer = this.writer(key);
         const before = writer.revision;
         const response: PriceAlertsResponse = await api.list();
@@ -321,24 +341,53 @@ export class PriceAlerts {
         );
         return true;
       });
-      if (loaded && mode !== 'recover') await this.preferencesChanged();
     } catch {
-      /* Keep the confirmed snapshot for display. Retry on foreground or explicit refresh. */
+      // Retain the previous rules for display until a fresh read succeeds.
+      return false;
+    }
+  }
+
+  private async syncDevice(key: string) {
+    const {context, pushEnabled} = this.deps.environment();
+    if (context !== key || pushEnabled === undefined) return false;
+    const writer = this.writer(key);
+    try {
+      if (!pushEnabled && writer.needsPushOptOut) {
+        const result = await this.writeRegistration(key, () =>
+          writer.canOptOut && this.deps.environment().pushEnabled === false
+            ? {pushEnabled: false}
+            : undefined,
+        );
+        const active = this.deps.environment();
+        if (
+          result?.registered &&
+          active.context === key &&
+          result.externalUserId !== active.externalUserId
+        ) {
+          // Disabling push must not wait for an unrelated account repair.
+          void this.refreshDevice(key).catch(() => {});
+          return false;
+        }
+      } else {
+        await this.refreshDevice(key);
+      }
+      return true;
+    } catch {
+      // Registration and rule writes share the BWS mutation limiter. Stop
+      // this pass on a failed registration, including a 429.
+      return false;
     }
   }
 
   async preferencesChanged() {
-    const {context: key, pushEnabled, currency} = this.deps.environment();
-    if (!key) return;
-    if (pushEnabled !== undefined) {
-      try {
-        await this.refreshDevice(key);
-      } catch {
-        /* Next device refresh will retry. */
-      }
-    }
+    const key = this.deps.environment().context;
+    if (key && (await this.syncDevice(key))) await this.updateCurrencies(key);
+  }
+
+  private async updateCurrencies(key: string) {
+    const {currency, context: activeKey} = this.deps.environment();
     if (
-      this.deps.environment().context !== key ||
+      activeKey !== key ||
       this.deps.read().request?.status !== 'ready' ||
       !Object.values(this.context(key).alerts).some(
         ({alert}) => alert.code !== alertCurrency(currency),
@@ -387,7 +436,7 @@ export class PriceAlerts {
 
   async setEnabled(enabled: boolean) {
     const key = this.deps.environment().context;
-    if (!key || !this.context(key).registration?.registered) {
+    if (!key || !this.writer(key).canOptOut) {
       if (
         ['loading', 'saving'].includes(this.deps.read().request?.status ?? '')
       )

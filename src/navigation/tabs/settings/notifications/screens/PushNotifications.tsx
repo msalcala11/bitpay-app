@@ -13,7 +13,10 @@ import {
   type PermissionPromptResult,
 } from '../notificationPermission';
 import {permissionPromptResult} from '../../../../watchlist/notificationPrompts.effects';
-import {selectAlertsAvailable} from '../../../../../store/watchlist/watchlist.selectors';
+import {
+  selectAlertsAvailable,
+  selectAlertContext,
+} from '../../../../../store/watchlist/watchlist.selectors';
 import {
   showPriceAlertError,
   changePriceAlertsFromUi,
@@ -78,11 +81,13 @@ const PushNotifications = () => {
   const alertsAvailable = useAppSelector(selectAlertsAvailable);
   const [updatingAlerts, setUpdatingAlerts] = useState(false);
   const status = useAppSelector(state => state.WATCHLIST.request?.status);
+  const registered = useAppSelector(
+    state => selectAlertContext(state)?.registration?.registered,
+  );
   const alertsDisabled =
     !pushNotifications ||
     updatingAlerts ||
-    status === 'loading' ||
-    status === 'saving';
+    (!registered && (status === 'loading' || status === 'saving'));
   const alertBusy = useRef(false);
   const reportPermission = useCallback(
     (result: PermissionPromptResult) => {

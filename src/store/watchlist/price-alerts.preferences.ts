@@ -26,11 +26,33 @@ function changesFor(desired: Fields, previous?: PriceAlertRegistration) {
 // a registration exists, but only a verified snapshot can suppress a write.
 export class RegistrationWriter {
   private tail = Promise.resolve();
-  private verified = false;
+  private status: 'cached' | 'confirmed' | 'uncertain' = 'cached';
+  private enablingPush = false;
+  private lookup = 0;
+  private device?: {sequence: number; id: string | null};
   private version = 0;
   private snapshot?: PriceAlertRegistration;
   constructor(cached?: PriceAlertRegistration) {
     this.snapshot = cached;
+  }
+
+  // Read outside the PUT lock. If callbacks resolve out of order, even a
+  // delayed writer must use the newest completed device lookup.
+  async readDevice(lookup: () => Promise<string | null>) {
+    const sequence = ++this.lookup;
+    const id = await lookup();
+    if (!this.device || sequence > this.device.sequence)
+      this.device = {sequence, id};
+  }
+  get deviceId() {
+    return this.device?.id;
+  }
+  get needsPushOptOut() {
+    return (
+      this.enablingPush ||
+      (this.canOptOut &&
+        (!this.confirmed?.registered || this.confirmed.pushEnabled))
+    );
   }
 
   get revision() {
@@ -39,14 +61,19 @@ export class RegistrationWriter {
   get registered() {
     return !!this.snapshot?.registered;
   }
+  // A timed-out initial PUT may have created a registration even when
+  // the last successful GET reported that none existed.
+  get canOptOut() {
+    return this.registered || this.status === 'uncertain';
+  }
   get confirmed() {
-    return this.verified ? this.snapshot : undefined;
+    return this.status === 'confirmed' ? this.snapshot : undefined;
   }
 
   observe(revision: number, registration: PriceAlertRegistration) {
     if (revision === this.version) {
       this.snapshot = registration;
-      this.verified = true;
+      this.status = 'confirmed';
       this.version++;
     }
     return this.snapshot ?? registration;
@@ -65,13 +92,16 @@ export class RegistrationWriter {
       const changes = changesFor(desired, this.confirmed);
       if (!Object.keys(changes).length)
         return {desired, registration: this.confirmed};
+      this.enablingPush = changes.pushEnabled === true;
       let response: PriceAlertRegistration;
       try {
         response = await api.register(changes);
       } catch (cause) {
         if (!priceAlertsError(cause).outcomeUnknown) throw cause;
-        this.verified = false;
+        this.status = 'uncertain';
         return {desired, recover: ++this.version};
+      } finally {
+        this.enablingPush = false;
       }
       const registration = this.observe(this.version, response);
       publish(registration);

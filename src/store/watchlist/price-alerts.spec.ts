@@ -682,6 +682,9 @@ it('restores the active Braze destination after a registration finishes late on 
   gate.resolve();
   await Promise.all([toB, back]);
   await tick();
+  expect((await h.api.list()).registration).toMatchObject({
+    externalUserId: account.externalUserId,
+  });
   await h.service.sync('preferences');
   expect(h.context.registration).toMatchObject({
     externalUserId: account.externalUserId,
@@ -1091,4 +1094,191 @@ it('does not hold an explicit opt-out behind a recovery read or let the old read
   await first;
   expect(h.context.registration).toMatchObject({priceAlertsEnabled: false});
   expect(h.state.priceAlertsEnabled).toBe(false);
+});
+
+it('applies a push opt-out even when the routine alert-list refresh fails', async () => {
+  const h = harness();
+  h.env = {...h.env, pushEnabled: true};
+  h.register();
+  await h.service.sync();
+  h.advance();
+  h.env = {...h.env, pushEnabled: false};
+  h.api.list.mockRejectedValueOnce(new Error('list unavailable'));
+  await h.service.sync('preferences');
+  await tick();
+  expect((await h.api.list()).registration).toMatchObject({pushEnabled: false});
+});
+
+it('stops the currency pass on a rate limit during the registration update', async () => {
+  const h = harness();
+  h.register();
+  h.held.set(selectorKey(btc.selector), alert(btc.selector, 5));
+  await h.service.sync();
+  h.env = {...h.env, pushEnabled: true, currency: 'EUR'};
+  h.api.register.mockRejectedValueOnce(
+    new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 429),
+  );
+  await h.service.sync('preferences');
+  expect(h.api.register).toHaveBeenCalledWith({pushEnabled: true});
+  expect(h.api.save).not.toHaveBeenCalled();
+});
+
+it('submits both opt-outs as independent partial updates with no SDK or list dependency', async () => {
+  const h = harness();
+  h.env = {...h.env, pushEnabled: true};
+  h.register();
+  await h.service.sync();
+  const blocked = deferred<string>();
+  h.getBrazeDeviceId.mockClear().mockReturnValue(blocked.promise);
+  h.env = {...h.env, pushEnabled: false};
+  const push = h.service.sync('preferences');
+  const toggle = h.service.setEnabled(false);
+  await tick();
+  expect(h.getBrazeDeviceId).not.toHaveBeenCalled();
+  expect(h.api.list).toHaveBeenCalledTimes(1);
+  expect(h.api.register.mock.calls).toEqual([
+    [{pushEnabled: false}],
+    [{priceAlertsEnabled: false}],
+  ]);
+  expect(h.context.registration).toMatchObject({
+    pushEnabled: false,
+    priceAlertsEnabled: false,
+  });
+  blocked.resolve(device);
+  await Promise.all([toggle, push]);
+});
+
+it('sends a push opt-out while a routine GET is still pending and ignores the older response', async () => {
+  const h = harness();
+  h.env = {...h.env, pushEnabled: true};
+  h.register();
+  await h.service.sync();
+  const old = await h.api.list();
+  const gate = deferred<typeof old>();
+  h.api.list.mockReturnValueOnce(gate.promise);
+  h.advance();
+  h.env = {...h.env, pushEnabled: false};
+  let finished = false;
+  const off = h.service.sync('preferences').then(() => {
+    finished = true;
+  });
+  await tick();
+  expect(h.api.register).toHaveBeenCalledWith({pushEnabled: false});
+  expect(finished).toBe(true);
+  gate.resolve(old);
+  await off;
+  await tick();
+  expect(h.context.registration).toMatchObject({pushEnabled: false});
+});
+
+it('a slow lookup cannot block or undo either opt-out', async () => {
+  const h = harness();
+  h.env = {...h.env, pushEnabled: true};
+  h.register();
+  await h.service.sync();
+  const gate = deferred<string>();
+  h.getBrazeDeviceId.mockReturnValue(gate.promise);
+  const background = h.service.preferencesChanged();
+  await tick();
+  h.env = {...h.env, pushEnabled: false};
+  const push = h.service.sync('preferences');
+  const toggle = h.service.setEnabled(false);
+  await tick();
+  expect(h.context.registration).toMatchObject({
+    pushEnabled: false,
+    priceAlertsEnabled: false,
+  });
+  gate.resolve(otherDevice);
+  await Promise.all([background, push, toggle]);
+  expect((await h.api.list()).registration).toMatchObject({
+    brazeDeviceId: otherDevice,
+    pushEnabled: false,
+    priceAlertsEnabled: false,
+  });
+  expect(h.api.register.mock.calls).toEqual([
+    [{pushEnabled: false}],
+    [{priceAlertsEnabled: false}],
+    [{brazeDeviceId: otherDevice}],
+  ]);
+});
+
+it('discards an old device lookup that resolves after a newer repair', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const gate = deferred<string>();
+  h.getBrazeDeviceId
+    .mockReturnValueOnce(gate.promise)
+    .mockResolvedValueOnce(otherDevice);
+  const early = h.service.preferencesChanged();
+  await h.service.preferencesChanged();
+  gate.resolve(device);
+  await early;
+  expect(h.api.register).toHaveBeenCalledTimes(1);
+  expect((await h.api.list()).registration).toMatchObject({
+    brazeDeviceId: otherDevice,
+  });
+});
+
+it('applies an opt-out after an in-flight push enable even if the last confirmed state was disabled', async () => {
+  const h = harness();
+  h.register();
+  await h.service.sync();
+  const gate = deferred<void>();
+  const write = h.api.register.getMockImplementation()!;
+  h.api.register.mockImplementationOnce(async changes => {
+    await gate.promise;
+    return write(changes);
+  });
+  h.env = {...h.env, pushEnabled: true};
+  const enable = h.service.sync('preferences');
+  await tick();
+  h.env = {...h.env, pushEnabled: false};
+  const off = h.service.sync('preferences');
+  gate.resolve();
+  await Promise.all([enable, off]);
+  expect(h.api.register.mock.calls).toEqual([
+    [{pushEnabled: true}],
+    [{pushEnabled: false}],
+  ]);
+});
+
+it('still sends opt-outs after an unacknowledged first registration and a failed recovery read', async () => {
+  const h = await ready();
+  const write = h.api.register.getMockImplementation()!;
+  h.env = {...h.env, pushEnabled: true};
+  h.api.register.mockImplementationOnce(async fields => {
+    await write(fields);
+    throw new Error('lost first registration response');
+  });
+  h.api.list.mockRejectedValueOnce(new Error('offline'));
+  await expect(h.service.save(btc, 10)).rejects.toThrow();
+  h.env = {...h.env, pushEnabled: false};
+  await h.service.sync('preferences');
+  await h.service.setEnabled(false);
+  expect(h.api.register.mock.calls.slice(1)).toEqual([
+    [{pushEnabled: false}],
+    [{priceAlertsEnabled: false}],
+  ]);
+  expect((await h.api.list()).registration).toMatchObject({
+    pushEnabled: false,
+    priceAlertsEnabled: false,
+  });
+  expect(h.api.save).not.toHaveBeenCalled();
+});
+
+it('does not turn a registration rate limit into a currency update when the alert list is stale', async () => {
+  const h = harness();
+  h.register();
+  h.held.set('native:btc', alert());
+  await h.service.sync();
+  h.advance();
+  h.env = {...h.env, pushEnabled: true, currency: 'EUR'};
+  h.api.register.mockRejectedValueOnce(
+    new PriceAlertsError('PRICE_ALERTS_REQUEST_FAILED', 429),
+  );
+  await h.service.sync('preferences');
+  await tick();
+  expect(h.api.list).toHaveBeenCalledTimes(2);
+  expect(h.api.save).not.toHaveBeenCalled();
 });

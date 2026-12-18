@@ -46,10 +46,7 @@ export const alertsFor = (dispatch: AppDispatch, getState: () => RootState) => {
             ? priceAlertsContextKey(identity.pub)
             : undefined,
         externalUserId: APP.brazeEid,
-        pushEnabled:
-          WATCHLIST.permissionAllowed === undefined
-            ? undefined
-            : APP.notificationsAccepted && WATCHLIST.permissionAllowed,
+        pushEnabled: APP.notificationsAccepted && WATCHLIST.permissionAllowed,
         currency: APP.defaultAltCurrency.isoCode,
       };
     },
